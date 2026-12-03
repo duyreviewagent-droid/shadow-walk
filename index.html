@@ -34,9 +34,9 @@ canvas{display:block}
 <script type="module">
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { retarget, analyse, boneMap } from './rig.js?v=20261202d';
-// the beat itself now lives in the Beat Lab (beat.html); groove.js is kept, the game only borrows its bar timing
-import { LOOP, BAR_STARTS, FIRST_DOWNBEAT } from './groove.js?v=20261202d';
+import { retarget, analyse, boneMap } from './rig.js?v=20261202f';
+// the beat is made in the Beat Lab (beat.html); the game plays the same engine, locked to the bass
+import { LOOP, BAR_STARTS, FIRST_DOWNBEAT, renderBeat, loadGameBeat, STORE_KEY } from './beatengine.js?v=20261202f';
 
 const renderer = new THREE.WebGLRenderer({antialias:true});
 renderer.setPixelRatio(Math.min(devicePixelRatio,2));
@@ -63,7 +63,7 @@ ground.rotation.x = -Math.PI/2; ground.receiveShadow = true; scene.add(ground);
 
 // ---- the man: one smooth skinned body in a suit, everything in black ----
 const loader = new GLTFLoader();
-const VER = '20261202d';
+const VER = '20261202f';
 const prog = {};
 const showProg = () => { let a = 0, t = 0; for (const k in prog){ a += prog[k][0]; t += prog[k][1] || 3e6; } document.getElementById('loadBar').style.width = (t ? Math.min(100, a/t*100) : 5) + '%'; };
 const loadGLB = f => loader.loadAsync(f + '?v=' + VER, e => { prog[f] = [e.loaded, e.total || 0]; showProg(); });
@@ -293,13 +293,14 @@ function audio(){
 }
 // background music: "Bass Loop", repeating forever. Each new pass starts as the last one's tail is ringing out
 // and the two are crossfaded, so the music never cuts off or drops to silence between loops.
-let musicGain = null, bassGain = null;
+let musicGain = null, bassGain = null, beatGain = null;
 const music = { beats: [] };   // absolute times (AudioContext clock) of every beat scheduled so far
 function startMusic(){
-  // music bus: bass + groove -> gentle limiter -> out
+  // music bus: bass + beat -> gentle limiter -> out
   const lim = ac.createDynamicsCompressor(); lim.threshold.value = -6; lim.ratio.value = 10; lim.attack.value = 0.003; lim.release.value = 0.2;
   musicGain = ac.createGain(); musicGain.gain.value = 0; musicGain.connect(lim).connect(ac.destination);
   bassGain = ac.createGain(); bassGain.gain.value = 0.85; bassGain.connect(musicGain);
+  beatGain = ac.createGain(); beatGain.gain.value = 0.65; beatGain.connect(musicGain);
   musicGain.gain.setTargetAtTime(muted ? 0 : 0.6, ac.currentTime, 0.6);           // gentle fade in at the start
   fetch('sounds/bass-loop.m4a?v=' + VER).then(r => r.arrayBuffer()).then(b => ac.decodeAudioData(b)).then(buf => {
     const d = buf.getChannelData(0), sr = buf.sampleRate, win = Math.round(sr*0.02);
@@ -312,7 +313,12 @@ function startMusic(){
     const passBeats = [];
     for (let i = 0; i < 6; i++){ const b0 = BAR_STARTS[i], b1 = i < 5 ? BAR_STARTS[i+1] : LOOP; for (let k = 0; k < 4; k++) passBeats.push(b0 + k*(b1-b0)/4); }
     let next = ac.currentTime + 0.05;
-    // the phonk beat is rendered once to exactly one loop, then started on the bass's bar-1 downbeat every pass
+    // the beat (your latest one from the Beat Lab, or the hyper tekk × funk default) is rendered once to exactly
+    // one loop, then started on the bass's bar-1 downbeat every pass
+    let beat = null;
+    const makeBeat = () => { loadGameBeat(); renderBeat().then(b => { beat = b; window.__beat = { kicks: b.kicks.length, secs: b.buffer.duration }; }).catch(e => console.warn('beat', e)); };
+    makeBeat();
+    addEventListener('storage', e => { if (e.key === STORE_KEY) makeBeat(); });   // changed in the Beat Lab: use it from the next loop
     const play = at => {
       const src = ac.createBufferSource(), g = ac.createGain(), duck = ac.createGain(); src.buffer = buf;
       const F = 0.04;
@@ -321,6 +327,12 @@ function startMusic(){
       src.connect(g).connect(duck).connect(bassGain); src.start(at); src.stop(at + buf.duration + 0.05);
       const down = at + downOff;                   // this pass's bar-1 downbeat
       for (const b of passBeats) music.beats.push(down + b);
+      if (beat){
+        const bs = ac.createBufferSource(); bs.buffer = beat.buffer; bs.connect(beatGain);
+        bs.start(down); bs.stop(down + period + 0.01);
+        // the bass dips under every kick so the two pump together
+        for (const k of beat.kicks){ const t = down + k; duck.gain.setValueAtTime(1, t); duck.gain.linearRampToValueAtTime(0.72, t + 0.008); duck.gain.setTargetAtTime(1, t + 0.02, 0.06); }
+      }
     };
     const schedule = () => { while (next < ac.currentTime + 3){ play(next); next += period; } };
     schedule(); setInterval(schedule, 1000);

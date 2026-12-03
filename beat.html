@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Beat Lab</title>
+<style>
+:root{--ink:#111;--mut:#8a8a8a;--line:#e6e6e6;--cell:#f1f1f1;--on:#111;--acc:#e0301e;--bg:#fff}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.4 system-ui,-apple-system,sans-serif}
+main{max-width:980px;margin:0 auto;padding:22px 16px 60px}
+header{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
+h1{font:700 22px system-ui;letter-spacing:.22em;margin:0}
+.sub{color:var(--mut);font-size:13px}
+.bar{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;margin:18px 0 14px;padding:12px 0;border-top:1.5px solid var(--ink);border-bottom:1px solid var(--line)}
+button{font:600 12px system-ui;letter-spacing:.1em;padding:9px 14px;border:1.5px solid var(--ink);background:#fff;color:var(--ink);border-radius:6px;cursor:pointer}
+button:hover{background:#f3f3f3}
+button.primary{background:var(--ink);color:#fff;min-width:96px}
+button.primary:hover{background:#333}
+label.ctl{display:flex;align-items:center;gap:8px;font-size:12px;letter-spacing:.06em;color:#444}
+label.ctl input[type=range]{width:110px;accent-color:var(--ink)}
+label.ctl output{font-variant-numeric:tabular-nums;min-width:44px;color:var(--ink)}
+.presets{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 16px}
+.presets button{font-weight:500;letter-spacing:.04em;padding:7px 11px}
+.presets button.sel{background:var(--ink);color:#fff}
+#wave{width:100%;height:70px;display:block;margin:4px 0 2px;background:#fafafa;border-radius:6px}
+.legend{display:flex;justify-content:space-between;color:var(--mut);font-size:11px;letter-spacing:.06em;margin-bottom:14px}
+.grid{display:grid;grid-template-columns:86px repeat(16,minmax(0,1fr)) 64px;gap:4px;align-items:center}
+.lab{font:600 11px system-ui;letter-spacing:.12em}
+.cell{aspect-ratio:1/1;max-height:44px;background:var(--cell);border:0;border-radius:5px;padding:0;cursor:pointer;position:relative}
+.cell.q{background:#e4e4e4}
+.cell.on{background:var(--on)}
+.cell.acc{background:var(--on);box-shadow:inset 0 0 0 3px var(--acc)}
+.cell.ph{outline:2px solid var(--acc);outline-offset:1px}
+.vol{width:60px;accent-color:var(--ink)}
+.steps{display:contents}
+.num{font-size:10px;color:var(--mut);text-align:center}
+.foot{margin-top:18px;color:var(--mut);font-size:12px;line-height:1.6}
+.row-fill{display:flex;align-items:center;gap:10px;margin-top:14px;font-size:12px}
+#status{font-size:12px;color:var(--mut)}
+@media (max-width:640px){
+  .grid{grid-template-columns:52px repeat(16,minmax(0,1fr));gap:2px}
+  .vol,.grid>.tail{display:none}
+  .lab{font-size:9px;letter-spacing:.04em}
+  .cell{border-radius:3px}
+}
+</style>
+</head><body>
+<main>
+  <header>
+    <h1>BEAT LAB</h1>
+    <span class="sub">a beat for “Bass Loop” — 6 bars of 4, ~124.7 BPM, locked to the bass’s own hand-played bars</span>
+  </header>
+
+  <div class="bar">
+    <button class="primary" id="play">▶ PLAY</button>
+    <button id="bassBtn">BASS: ON</button>
+    <label class="ctl">SWING <input type="range" id="swing" min="0" max="60" value="12"><output id="swingO">12%</output></label>
+    <label class="ctl">NUDGE <input type="range" id="nudge" min="-60" max="60" value="0"><output id="nudgeO">0 ms</output></label>
+    <label class="ctl">VOLUME <input type="range" id="vol" min="0" max="100" value="80"><output id="volO">80</output></label>
+    <button id="copy">COPY LINK</button>
+    <span id="status">loading the bass…</span>
+  </div>
+
+  <div class="presets" id="presets"></div>
+
+  <canvas id="wave"></canvas>
+  <div class="legend"><span>bass loop — the red line is where you are</span><span id="barNo">bar –</span></div>
+
+  <div class="grid" id="grid"></div>
+
+  <div class="row-fill">
+    <label class="ctl"><input type="checkbox" id="fill" checked> CATCH-UP FILL at the end of every loop (bar 6)</label>
+  </div>
+
+  <p class="foot">
+    Click a square to turn a hit on, click again for an <b>accent</b>, again to turn it off.
+    The 16 squares are one bar; the pattern plays in all 6 bars, stretched to fit each bar exactly as the bass was played.
+    Everything you change is saved in this page’s link — <b>COPY LINK</b> to keep or share your beat.
+    Space plays / stops.
+  </p>
+</main>
+
+<script type="module">
+// ------------------------------------------------------------------------------------------------
+// timing: measured from the recording (same numbers the game uses)
+import { LOOP, BAR_STARTS, FIRST_DOWNBEAT } from './groove.js?v=20261202d';
+
+const TRACKS = [
+  { id:'kick',  name:'KICK' },
+  { id:'clap',  name:'CLAP' },
+  { id:'snare', name:'SNARE' },
+  { id:'rim',   name:'RIM' },
+  { id:'hat',   name:'HAT' },
+  { id:'open',  name:'OPEN HAT' },
+  { id:'shak',  name:'SHAKER' },
+  { id:'bell',  name:'COWBELL' },
+  { id:'sub',   name:'808 SUB' },
+];
+// patterns: one string of 16 per track: '.' off, 'x' hit, 'X' accent
+const PRESETS = {
+  'Locked to bass': {      // the kick plays WITH the bass's own notes (1, the 'a' of 1, the 'a' of 2, the 'e' of 4)
+    kick:'X..x...x.....x..', clap:'....X.......X...', snare:'..........x....x', rim:'......x.........',
+    hat:'x.x.x.x.x.x.x.xx', open:'..............x.', shak:'.x.x.x.x.x.x.x.x', bell:'X..x...x........', sub:'................' },
+  'Phonk 4/4': {
+    kick:'X...x...X...x...', clap:'....X.......X...', snare:'................', rim:'................',
+    hat:'x.x.x.x.x.x.x.x.', open:'......x.......x.', shak:'................', bell:'X..x...x..x.x...', sub:'X..x...x........' },
+  'Half-time': {
+    kick:'X..x...x........', clap:'........X.......', snare:'.......x.......x', rim:'..x.......x.....',
+    hat:'x...x...x...x...', open:'..............x.', shak:'x.x.x.x.x.x.x.x.', bell:'................', sub:'................' },
+  'Sparse': {
+    kick:'X......x........', clap:'....x.......x...', snare:'................', rim:'................',
+    hat:'x...x...x...x...', open:'................', shak:'................', bell:'X...............', sub:'................' },
+  'Empty': Object.fromEntries(TRACKS.map(t => [t.id, '................'])),
+};
+const DEFAULT = 'Locked to bass';
+
+// ---------------- state (kept in the link) ----------------
+const S = { pat:{}, vol:{}, swing:12, nudge:0, fill:true, bass:true, master:80 };
+function loadPreset(name){ for (const t of TRACKS) S.pat[t.id] = PRESETS[name][t.id].split(''); }
+TRACKS.forEach(t => S.vol[t.id] = 80);
+S.vol.shak = 55; S.vol.sub = 70; S.vol.rim = 65;
+loadPreset(DEFAULT);
+const enc = c => c === 'X' ? 2 : c === 'x' ? 1 : 0;
+function toHash(){
+  const p = TRACKS.map(t => S.pat[t.id].map(enc).join('')).join('-');
+  const v = TRACKS.map(t => S.vol[t.id]).join('.');
+  return `#p=${p}&v=${v}&s=${S.swing}&n=${S.nudge}&f=${S.fill?1:0}&b=${S.bass?1:0}&m=${S.master}`;
+}
+function fromHash(){
+  const q = new URLSearchParams(location.hash.slice(1)); if (!q.get('p')) return;
+  try {
+    q.get('p').split('-').forEach((row, i) => { if (TRACKS[i]) S.pat[TRACKS[i].id] = row.split('').slice(0,16).map(d => d === '2' ? 'X' : d === '1' ? 'x' : '.'); });
+    (q.get('v')||'').split('.').forEach((v, i) => { if (TRACKS[i] && v !== '') S.vol[TRACKS[i].id] = Math.max(0, Math.min(100, +v)); });
+    if (q.has('s')) S.swing = +q.get('s'); if (q.has('n')) S.nudge = +q.get('n');
+    if (q.has('f')) S.fill = q.get('f') === '1'; if (q.has('b')) S.bass = q.get('b') === '1'; if (q.has('m')) S.master = +q.get('m');
+  } catch {}
+}
+fromHash();
+const save = () => history.replaceState(null, '', toHash());
+
+// ---------------- UI ----------------
+const $ = id => document.getElementById(id);
+const grid = $('grid'), cells = {};
+function buildGrid(){
+  grid.innerHTML = '';
+  grid.append(Object.assign(document.createElement('div')));
+  for (let s = 0; s < 16; s++){ const n = document.createElement('div'); n.className = 'num'; n.textContent = s % 4 === 0 ? (s/4 + 1) : '·'; grid.append(n); }
+  { const tail = document.createElement('div'); tail.className = 'tail'; grid.append(tail); }
+  for (const t of TRACKS){
+    const l = document.createElement('div'); l.className = 'lab'; l.textContent = t.name; grid.append(l);
+    cells[t.id] = [];
+    for (let s = 0; s < 16; s++){
+      const b = document.createElement('button'); b.className = 'cell' + (Math.floor(s/4) % 2 ? ' q' : '');
+      b.setAttribute('aria-label', `${t.name} step ${s+1}`);
+      b.onclick = () => { const c = S.pat[t.id][s]; S.pat[t.id][s] = c === '.' ? 'x' : c === 'x' ? 'X' : '.'; paint(); save(); markPreset(); if (S.pat[t.id][s] !== '.') preview(t.id, S.pat[t.id][s] === 'X'); };
+      grid.append(b); cells[t.id].push(b);
+    }
+    const v = document.createElement('input'); v.type = 'range'; v.min = 0; v.max = 100; v.value = S.vol[t.id]; v.className = 'vol'; v.title = t.name + ' volume';
+    v.oninput = () => { S.vol[t.id] = +v.value; save(); }; grid.append(v);
+  }
+}
+function paint(){
+  for (const t of TRACKS) cells[t.id].forEach((b, s) => {
+    const c = S.pat[t.id][s];
+    b.classList.toggle('on', c !== '.'); b.classList.toggle('acc', c === 'X');
+  });
+}
+function markPreset(){
+  for (const b of $('presets').children){
+    const p = PRESETS[b.dataset.p]; b.classList.toggle('sel', TRACKS.every(t => p[t.id] === S.pat[t.id].join('')));
+  }
+}
+for (const name of Object.keys(PRESETS)){
+  const b = document.createElement('button'); b.textContent = name; b.dataset.p = name;
+  b.onclick = () => { loadPreset(name); paint(); save(); markPreset(); };
+  $('presets').append(b);
+}
+buildGrid(); paint(); markPreset();
+const bindRange = (id, key, fmt) => { const r = $(id), o = $(id+'O'); r.value = S[key]; o.textContent = fmt(S[key]);
+  r.oninput = () => { S[key] = +r.value; o.textContent = fmt(S[key]); save(); if (key === 'master' && out) out.gain.setTargetAtTime(S.master/100, ac.currentTime, 0.03); }; };
+bindRange('swing', 'swing', v => v + '%'); bindRange('nudge', 'nudge', v => (v > 0 ? '+' : '') + v + ' ms'); bindRange('vol', 'master', v => v);
+$('fill').checked = S.fill; $('fill').onchange = () => { S.fill = $('fill').checked; save(); };
+const bassLabel = () => $('bassBtn').textContent = 'BASS: ' + (S.bass ? 'ON' : 'OFF');
+bassLabel(); $('bassBtn').onclick = () => { S.bass = !S.bass; bassLabel(); save(); if (bassG) bassG.gain.setTargetAtTime(S.bass ? 0.85 : 0, ac.currentTime, 0.03); };
+$('copy').onclick = async () => { save(); try { await navigator.clipboard.writeText(location.href); $('copy').textContent = 'COPIED ✓'; } catch { prompt('Copy this link:', location.href); } setTimeout(() => $('copy').textContent = 'COPY LINK', 1500); };
+
+// ---------------- audio ----------------
+let ac = null, out = null, drums = null, bassG = null, verbIn = null, NOISE = null, bassBuf = null, downOff = 0;
+let playing = false, timer = null, passStart = 0;
+const queue = [];       // [time, bar, step] for the playhead
+
+function shaper(amt){ const ws = ac.createWaveShaper(), c = new Float32Array(2048);
+  for (let i = 0; i < 2048; i++){ const x = i/1024 - 1; c[i] = Math.tanh(x*amt)/Math.tanh(amt); } ws.curve = c; ws.oversample = '2x'; return ws; }
+function setupAudio(){
+  ac = new (window.AudioContext || window.webkitAudioContext)();
+  const lim = ac.createDynamicsCompressor(); lim.threshold.value = -6; lim.ratio.value = 12; lim.attack.value = 0.003; lim.release.value = 0.15;
+  out = ac.createGain(); out.gain.value = S.master/100; out.connect(lim).connect(ac.destination);
+  // drum bus: a little grit, then glue
+  drums = ac.createGain(); drums.gain.value = 0.75;
+  const grit = shaper(1.6), glue = ac.createDynamicsCompressor();
+  glue.threshold.value = -14; glue.ratio.value = 3.5; glue.attack.value = 0.003; glue.release.value = 0.1;
+  drums.connect(grit).connect(glue).connect(out);
+  bassG = ac.createGain(); bassG.gain.value = S.bass ? 0.85 : 0; bassG.connect(out);
+  // short room
+  const n = Math.ceil(ac.sampleRate*1.1), ir = ac.createBuffer(2, n, ac.sampleRate);
+  for (let c = 0; c < 2; c++){ const d = ir.getChannelData(c); let lp = 0; for (let i = 0; i < n; i++){ lp += ((Math.random()*2-1) - lp)*0.3; d[i] = lp*Math.pow(1-i/n, 3.2); } }
+  const verb = ac.createConvolver(); verb.buffer = ir; verbIn = ac.createBiquadFilter(); verbIn.type = 'highpass'; verbIn.frequency.value = 400;
+  const vo = ac.createGain(); vo.gain.value = 0.4; verbIn.connect(verb).connect(vo).connect(out);
+  NOISE = ac.createBuffer(1, ac.sampleRate*1.5, ac.sampleRate); const nd = NOISE.getChannelData(0); for (let i = 0; i < nd.length; i++) nd[i] = Math.random()*2-1;
+}
+const tv = id => S.vol[id]/100;
+const pan = (p, dest) => { const s = ac.createStereoPanner(); s.pan.value = p; s.connect(dest); return s; };
+const send = (node, a) => { const g = ac.createGain(); g.gain.value = a; node.connect(g).connect(verbIn); };
+const noise = (t, d) => { const s = ac.createBufferSource(); s.buffer = NOISE; s.loop = true; s.start(t, Math.random()*1.2); s.stop(t + d + 0.05); return s; };
+const env = (g, t, a, pk, d) => { g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(Math.max(pk, 0.0002), t + a); g.gain.exponentialRampToValueAtTime(0.0001, t + a + d); };
+
+const INST = {
+  kick(t, v){         // round, punchy kick tuned to F, short enough to leave the bass room
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.frequency.setValueAtTime(170, t); o.frequency.exponentialRampToValueAtTime(60, t + 0.04); o.frequency.exponentialRampToValueAtTime(43.65, t + 0.2);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(1.0*v, t + 0.003); g.gain.setTargetAtTime(0.0001, t + 0.04, 0.07);
+    o.connect(shaper(2.4)).connect(g).connect(drums); o.start(t); o.stop(t + 0.5);
+    const c = noise(t, 0.01), hp = ac.createBiquadFilter(), cg = ac.createGain(); hp.type = 'highpass'; hp.frequency.value = 3000;
+    env(cg, t, 0.0007, 0.35*v, 0.009); c.connect(hp).connect(cg).connect(drums);
+    duck(t, v);
+  },
+  clap(t, v){
+    for (const [side, fc, dt] of [[-0.5, 1450, 0], [0.5, 1650, 0.011]]){
+      const tt = t + dt, p = pan(side, drums), n = noise(tt, 0.35), bp = ac.createBiquadFilter(), g = ac.createGain();
+      bp.type = 'bandpass'; bp.frequency.value = fc; bp.Q.value = 0.9;
+      g.gain.setValueAtTime(0.0001, tt);
+      for (const k of [0, 0.009, 0.018]){ g.gain.setValueAtTime(0.8*v, tt + k); g.gain.exponentialRampToValueAtTime(0.13*v, tt + k + 0.008); }
+      g.gain.setValueAtTime(0.65*v, tt + 0.026); g.gain.exponentialRampToValueAtTime(0.0001, tt + 0.2);
+      n.connect(bp).connect(g).connect(p); send(g, 0.35);
+    }
+  },
+  snare(t, v){
+    const o = ac.createOscillator(), og = ac.createGain(); o.type = 'triangle';
+    o.frequency.setValueAtTime(220, t); o.frequency.exponentialRampToValueAtTime(175, t + 0.05);
+    env(og, t, 0.001, 0.45*v, 0.08); o.connect(og).connect(drums); o.start(t); o.stop(t + 0.14);
+    const n = noise(t, 0.25), hp = ac.createBiquadFilter(), g = ac.createGain(); hp.type = 'highpass'; hp.frequency.value = 1500;
+    env(g, t, 0.001, 0.45*v, 0.11); n.connect(hp).connect(g).connect(pan(0.1, drums)); send(g, 0.2);
+  },
+  rim(t, v){
+    const o = ac.createOscillator(), g = ac.createGain(), bp = ac.createBiquadFilter(); o.type = 'square'; o.frequency.value = 1700;
+    bp.type = 'bandpass'; bp.frequency.value = 2200; bp.Q.value = 4;
+    env(g, t, 0.0005, 0.35*v, 0.025); o.connect(bp).connect(g).connect(pan(-0.3, drums)); o.start(t); o.stop(t + 0.06); send(g, 0.25);
+  },
+  hat(t, v, step){
+    const side = step % 2 ? 0.55 : -0.35;
+    const n = noise(t, 0.06), hp = ac.createBiquadFilter(), pk = ac.createBiquadFilter(), g = ac.createGain();
+    hp.type = 'highpass'; hp.frequency.value = 8000; pk.type = 'peaking'; pk.frequency.value = 11000; pk.gain.value = 5;
+    env(g, t, 0.0006, 0.2*v, 0.028); n.connect(hp).connect(pk).connect(g).connect(pan(side, drums));
+  },
+  open(t, v){
+    const n = noise(t, 0.45), hp = ac.createBiquadFilter(), g = ac.createGain(); hp.type = 'highpass'; hp.frequency.value = 7500;
+    env(g, t, 0.0008, 0.18*v, 0.3); n.connect(hp).connect(g).connect(pan(0.2, drums)); send(g, 0.15);
+  },
+  shak(t, v, step){
+    const n = noise(t, 0.08), hp = ac.createBiquadFilter(), g = ac.createGain(); hp.type = 'highpass'; hp.frequency.value = 6000;
+    g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.06*v, t + 0.015); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.06);
+    n.connect(hp).connect(g).connect(pan(step % 2 ? -0.6 : -0.3, drums));
+  },
+  bell(t, v, step){    // pitched cowbell, notes from the bass's key (F)
+    const notes = [77, 72, 69, 76], m = notes[Math.floor(step/4) % 4], f = 440*Math.pow(2, (m-69)/12);
+    const bus = ac.createGain(); bus.gain.value = 0.15*v; bus.connect(pan(-0.15, out)); send(bus, 0.25);
+    const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = f*2.1; bp.Q.value = 1.4; bp.connect(bus);
+    for (const [mul, a] of [[1, 0.6], [1.481, 0.45]]){
+      const o = ac.createOscillator(), g = ac.createGain(); o.type = 'square'; o.frequency.value = f*mul;
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(a, t + 0.002); g.gain.exponentialRampToValueAtTime(a*0.35, t + 0.03); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.3);
+      o.connect(g).connect(bp); o.start(t); o.stop(t + 0.34);
+    }
+  },
+  sub(t, v){          // 808 sub on F with a little glide
+    const o = ac.createOscillator(), g = ac.createGain(), lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 180;
+    o.frequency.setValueAtTime(58, t); o.frequency.exponentialRampToValueAtTime(43.65, t + 0.08);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.7*v, t + 0.006); g.gain.setTargetAtTime(0.0001, t + 0.18, 0.12);
+    o.connect(shaper(1.8)).connect(lp).connect(g).connect(out); o.start(t); o.stop(t + 0.9);
+  },
+};
+// the bass ducks a little under each kick so the two pump together
+let duckNode = null;
+function duck(t, v){ if (!duckNode) return; duckNode.gain.setValueAtTime(1, t); duckNode.gain.linearRampToValueAtTime(1 - 0.28*v, t + 0.008); duckNode.gain.setTargetAtTime(1, t + 0.02, 0.06); }
+function preview(id, acc){ if (!ac) return; const t = ac.currentTime + 0.01; INST[id](t, (acc ? 1 : 0.75)*tv(id), 0); }
+
+// ---------------- bass loop ----------------
+async function loadBass(){
+  const buf = await ac.decodeAudioData(await (await fetch('sounds/bass-loop.m4a?v=20261202d')).arrayBuffer());
+  const d = buf.getChannelData(0), sr = buf.sampleRate, win = Math.round(sr*0.02);
+  const rms = i => { let t = 0; for (let k = i; k < i + win && k < d.length; k++) t += d[k]*d[k]; return Math.sqrt(t/win); };
+  let onset = 0; while (onset < d.length*0.3 && rms(onset) < 0.08) onset += win/2;
+  downOff = onset/sr + FIRST_DOWNBEAT;
+  bassBuf = buf; drawWave(); $('status').textContent = 'ready';
+}
+function playBassPass(at){
+  const src = ac.createBufferSource(), g = ac.createGain(); src.buffer = bassBuf;
+  duckNode = ac.createGain();
+  g.gain.setValueAtTime(0.0001, at); g.gain.linearRampToValueAtTime(1, at + 0.04);
+  g.gain.setValueAtTime(1, at + bassBuf.duration - 0.04); g.gain.linearRampToValueAtTime(0.0001, at + bassBuf.duration);
+  src.connect(g).connect(duckNode).connect(bassG); src.start(at); src.stop(at + bassBuf.duration + 0.05);
+}
+
+// ---------------- sequencer ----------------
+// every step of a pass, inside the real (hand-played) bars; swing pushes the off-16ths late; nudge moves the whole beat
+function stepTimes(down){
+  const list = [], nudge = S.nudge/1000;
+  for (let bar = 0; bar < 6; bar++){
+    const b0 = BAR_STARTS[bar], b1 = bar < 5 ? BAR_STARTS[bar+1] : LOOP, six = (b1 - b0)/16;
+    for (let s = 0; s < 16; s++) list.push([down + b0 + s*six + (s % 2 ? six*S.swing/100*0.6 : 0) + nudge, bar, s, six]);
+  }
+  return list;
+}
+// schedule one bar at a time, just ahead of the playhead, so pattern edits are heard almost at once
+let barCursor = 0, passCursor = 0, bassCursor = 0;
+function pump(){
+  // the bass is started on its own, a little early, so it is never late
+  while (nextPassTime(bassCursor) < ac.currentTime + 0.6){ if (S.bass) playBassPass(Math.max(nextPassTime(bassCursor), ac.currentTime)); bassCursor++; }
+  while (true){
+    const passAt = nextPassTime(passCursor), down = passAt + downOff;
+    const barT = down + BAR_STARTS[barCursor];
+    if (barT > ac.currentTime + 0.35) break;
+    scheduleBar(down, barCursor);
+    barCursor++; if (barCursor === 6){ barCursor = 0; passCursor++; }
+  }
+}
+function nextPassTime(k){ return passStart + k*LOOP; }
+function scheduleBar(down, bar){
+  for (const [t, b, s] of stepTimes(down)){
+    if (b !== bar) continue;
+    queue.push([t, b, s]);
+    if (S.fill && bar === 5 && s >= 8) continue;
+    for (const tr of TRACKS){
+      const c = S.pat[tr.id][s]; if (c === '.') continue;
+      INST[tr.id](Math.max(t, ac.currentTime), (c === 'X' ? 1 : 0.72)*tv(tr.id)*(0.95 + Math.random()*0.1), s);
+    }
+  }
+  if (S.fill && bar === 5){
+    const b0 = BAR_STARTS[5], six = (LOOP - b0)/16;
+    [10, 12, 13, 14, 14.5, 15, 15.33, 15.67].forEach((st, i, a) => {
+      const t = down + b0 + st*six + S.nudge/1000, v = 0.5 + 0.5*i/(a.length-1);
+      INST.kick(t, v*0.85*tv('kick')); if (i >= 2) INST.clap(t + 0.002, v*0.7*tv('clap')); INST.hat(t, v*0.8*tv('hat'), i);
+    });
+    const t0 = down + b0 + 8*six, t1 = down + LOOP;
+    for (const side of [-0.7, 0.7]){
+      const n = noise(t0, t1 - t0), bp = ac.createBiquadFilter(), g = ac.createGain();
+      bp.type = 'bandpass'; bp.Q.value = 2.2; bp.frequency.setValueAtTime(400, t0); bp.frequency.exponentialRampToValueAtTime(7000, t1);
+      g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(0.08, t1 - 0.02); g.gain.linearRampToValueAtTime(0.0001, t1);
+      n.connect(bp).connect(g).connect(pan(side, out));
+    }
+  }
+}
+async function start(){
+  if (!ac){ setupAudio(); $('status').textContent = 'loading the bass…'; await loadBass(); }
+  if (ac.state === 'suspended') await ac.resume();
+  out.gain.cancelScheduledValues(ac.currentTime); out.gain.setValueAtTime(S.master/100, ac.currentTime);
+  passStart = ac.currentTime + 0.12; barCursor = 0; passCursor = 0; bassCursor = 0; queue.length = 0;
+  playing = true; $('play').textContent = '■ STOP';
+  pump(); timer = setInterval(pump, 40);
+}
+function stop(){
+  playing = false; clearInterval(timer); $('play').textContent = '▶ PLAY';
+  out.gain.setTargetAtTime(0, ac.currentTime, 0.03);
+  setTimeout(() => { if (!playing){ ac.suspend(); } }, 200);
+  clearPlayhead();
+}
+$('play').onclick = () => playing ? stop() : start();
+addEventListener('keydown', e => { if (e.code === 'Space' && e.target.tagName !== 'INPUT'){ e.preventDefault(); playing ? stop() : start(); } });
+
+// ---------------- playhead + bass picture ----------------
+const wave = $('wave'), wctx = wave.getContext('2d');
+let peaks = null;
+function drawWave(){
+  const W = wave.width = wave.clientWidth*devicePixelRatio, H = wave.height = 70*devicePixelRatio;
+  if (bassBuf && !peaks){
+    const d = bassBuf.getChannelData(0), sr = bassBuf.sampleRate; peaks = [];
+    for (let i = 0; i < 600; i++){ const a = Math.floor((downOff + LOOP*i/600)*sr), b = Math.floor((downOff + LOOP*(i+1)/600)*sr); let m = 0; for (let k = a; k < b && k < d.length; k++) m = Math.max(m, Math.abs(d[k])); peaks.push(m); }
+  }
+  wctx.clearRect(0, 0, W, H);
+  wctx.fillStyle = '#cfcfcf';
+  for (let b = 0; b < 6; b++){ const x = BAR_STARTS[b]/LOOP*W; wctx.fillRect(x, 0, 1.5*devicePixelRatio, H); }
+  if (peaks){ wctx.fillStyle = '#111'; const bw = W/peaks.length; peaks.forEach((p, i) => { const h = p*H*0.9; wctx.fillRect(i*bw, (H-h)/2, Math.max(1, bw-0.5), h); }); }
+}
+addEventListener('resize', drawWave); drawWave();
+let lastCell = null;
+function clearPlayhead(){ if (lastCell) lastCell.forEach(b => b.classList.remove('ph')); lastCell = null; drawWave(); $('barNo').textContent = 'bar –'; }
+function frame(){
+  if (playing && ac){
+    const now = ac.currentTime;
+    while (queue.length > 1 && queue[1][0] <= now) queue.shift();
+    const q = queue[0];
+    if (q && q[0] <= now){
+      const col = TRACKS.map(t => cells[t.id][q[2]]);
+      if (!lastCell || lastCell[0] !== col[0]){ if (lastCell) lastCell.forEach(b => b.classList.remove('ph')); col.forEach(b => b.classList.add('ph')); lastCell = col; }
+      $('barNo').textContent = `bar ${q[1] + 1} / 6`;
+      // red line on the bass picture
+      const pos = ((now - passStart - downOff) % LOOP + LOOP) % LOOP;
+      drawWave(); const W = wave.width, H = wave.height; wctx.fillStyle = '#e0301e'; wctx.fillRect(pos/LOOP*W, 0, 2*devicePixelRatio, H);
+    }
+  }
+  requestAnimationFrame(frame);
+}
+frame();
+$('status').textContent = 'press play';
+</script>
+</body></html>

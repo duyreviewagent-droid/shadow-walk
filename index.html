@@ -246,19 +246,30 @@ function audio(){
   startMusic();
   for (let i=0;i<5;i++) fetch(`sounds/step${i}.wav`).then(r => r.arrayBuffer()).then(b => ac.decodeAudioData(b)).then(bf => stepBufs.push(bf)).catch(()=>{});
 }
-// background music: "Bass Loop", restarting the instant it ends (gapless, so no pause between loops)
+// background music: "Bass Loop", repeating forever. Each new pass starts as the last one's tail is ringing out
+// and the two are crossfaded, so the music never cuts off or drops to silence between loops.
 let musicGain = null;
 function startMusic(){
-  musicGain = ac.createGain(); musicGain.gain.value = muted ? 0 : 0.45; musicGain.connect(ac.destination);
+  musicGain = ac.createGain(); musicGain.gain.value = 0; musicGain.connect(ac.destination);
+  musicGain.gain.setTargetAtTime(muted ? 0 : 0.45, ac.currentTime, 0.6);           // gentle fade in at the start
   fetch('sounds/bass-loop.m4a').then(r => r.arrayBuffer()).then(b => ac.decodeAudioData(b)).then(buf => {
-    // m4a files carry a few ms of encoder silence at each end: loop only the part with sound in it
-    const d = buf.getChannelData(0), th = 0.0015;
-    let a = 0, z = d.length - 1;
-    while (a < d.length && Math.abs(d[a]) < th) a++;
-    while (z > a && Math.abs(d[z]) < th) z--;
-    const src = ac.createBufferSource(); src.buffer = buf; src.loop = true;
-    src.loopStart = a / buf.sampleRate; src.loopEnd = (z + 1) / buf.sampleRate;
-    src.connect(musicGain); src.start(0, src.loopStart);
+    const d = buf.getChannelData(0), sr = buf.sampleRate, win = Math.round(sr*0.02);
+    const rms = i => { let t = 0; for (let k = i; k < i + win && k < d.length; k++) t += d[k]*d[k]; return Math.sqrt(t/win); };
+    // where the music really starts (skip the quiet lead-in) — the next pass is lined up to begin there
+    let onset = 0; while (onset < d.length*0.3 && rms(onset) < 0.08) onset += win/2;
+    const overlap = Math.max(0.12, onset/sr);      // the quiet lead-in plays under the last pass's ringing tail
+    const period = buf.duration - overlap;
+    let next = ac.currentTime + 0.05;
+    const play = at => {
+      const src = ac.createBufferSource(), g = ac.createGain(); src.buffer = buf;
+      // short fades at both ends so nothing clicks; the tail rings right up to the next pass's first beat
+      const F = 0.04;
+      g.gain.setValueAtTime(0.0001, at); g.gain.linearRampToValueAtTime(1, at + F);
+      g.gain.setValueAtTime(1, at + buf.duration - F); g.gain.linearRampToValueAtTime(0.0001, at + buf.duration);
+      src.connect(g).connect(musicGain); src.start(at); src.stop(at + buf.duration + 0.05);
+    };
+    const schedule = () => { while (next < ac.currentTime + 3){ play(next); next += period; } };
+    schedule(); setInterval(schedule, 1000);
   }).catch(() => {});
 }
 addEventListener('keydown', e => {

@@ -78,6 +78,20 @@ for (const n of ['idle','walk','run']){ info[n] = analyse(body, clips[n], restFo
   const dx = ref[0]-iv[0], dy = -ja.floorErr, dz = ref[2]-iv[2];
   for (const c of Object.values(jc)){ const v = posTrack(c); for (let i=0;i<v.length;i+=3){ v[i]+=dx; v[i+1]+=dy; v[i+2]+=dz; } }
 }
+{ // the jump clips were captured with the body turned a little: take that twist out so every jump faces forward
+  const hipsName = B.Hips.name + '.quaternion';
+  const refQ = new THREE.Quaternion().fromArray(clips.idle.tracks.find(t => t.name === hipsName).values, 0);
+  const refE = new THREE.Euler().setFromQuaternion(refQ, 'YXZ');
+  const q = new THREE.Quaternion(), e = new THREE.Euler();
+  for (const c of Object.values(jc)){
+    const t = c.tracks.find(t => t.name === hipsName); if (!t) continue;
+    for (let i=0;i<t.values.length;i+=4){
+      q.fromArray(t.values, i); e.setFromQuaternion(q, 'YXZ');
+      e.y = refE.y; e.z = refE.z;                       // same heading, no side tilt; keep the forward lean
+      q.setFromEuler(e); q.toArray(t.values, i);
+    }
+  }
+}
 const mixer = new THREE.AnimationMixer(body);
 const A = {};
 for (const n of ['idle','walk','run']){ A[n] = mixer.clipAction(clips[n]); A[n].play(); A[n].setEffectiveWeight(0); }
@@ -163,7 +177,9 @@ renderer.domElement.addEventListener('pointerdown', e => {
 let hinted=false; function hideHint(){ if(!hinted){hinted=true; setTimeout(()=>hint.style.opacity=0,2500);} }
 
 // ---- loop ----
-let speed = 0, idle = 0, heading = 0, wasMoving = false;
+let speed = 0, idle = 0, heading = 0, wasMoving = false, movingFor = 0;
+const gait = {idle:1, walk:0, run:0};
+let lastMove = 0, stride = 0;
 // jump states: 0 on the floor, 1 winding up, 2 in the air, 3 landing
 let jstate = 0, jt = 0, jumpY = 0, jumpV = 0, jw = 0;
 function jump(){ if (jstate === 0){ jstate = 1; jt = 0; A.Jump_Start.reset().play(); } }
@@ -184,12 +200,14 @@ function tick(){
     if (d < 0.15) target = null; else { dx = tx/d; dz = tz/d; }
   }
   const moving = !!(dx||dz);
+  movingFor = moving ? movingFor + dt : 0;
   if (moving){ idle = 0; const l=Math.hypot(dx,dz); dx/=l; dz/=l; heading = Math.atan2(dx,dz); }
   else if ((idle+=dt) > 4 && jstate === 0) wander();
   const want = moving ? (run ? RUN : WALK) : 0;
   speed += (want-speed)*Math.min(1,dt*(jstate===2 ? 0.5 : 5));
   let diff = heading-man.rotation.y; diff = Math.atan2(Math.sin(diff),Math.cos(diff));
-  man.rotation.y += diff*Math.min(1,dt*10);
+  const maxTurn = (jstate===2 ? 3 : 9)*dt;                  // turn at a human pace, never snap round
+  man.rotation.y += Math.max(-maxTurn, Math.min(maxTurn, diff*Math.min(1,dt*10)));
   man.position.x += Math.sin(man.rotation.y)*speed*dt;
   man.position.z += Math.cos(man.rotation.y)*speed*dt;
 
@@ -198,14 +216,25 @@ function tick(){
   if (jstate === 2){ jumpV -= 9.8*dt; jumpY += jumpV*dt;
     if (jumpY <= 0){ jumpY = 0; jstate = 3; jt = 0; A.Jump_Land.reset().play(); stamp(-1); stamp(1); } }
   if (jstate === 3 && (jt += dt) > 0.35){ jstate = 0; }
-  jw += ((jstate ? 1 : 0) - jw)*Math.min(1, dt*12);
+  jw += ((jstate ? 1 : 0) - jw)*Math.min(1, dt*(jstate ? 22 : 9));
   man.position.y = jumpY;
 
   // blend idle / walk / run by speed, matched so the feet don't slide
   const w = Math.min(1, speed/WALK), r = Math.max(0, Math.min(1, (speed-WALK)/(RUN-WALK)));
   const loco = 1-jw;
-  A.idle.setEffectiveWeight((1-w)*loco); A.walk.setEffectiveWeight(w*(1-r)*loco); A.run.setEffectiveWeight(w*r*loco);
-  A.walk.timeScale = Math.max(0.6, speed/WALK); A.run.timeScale = Math.max(0.7, speed/RUN);
+  // starting from a standstill: begin the walk from the same footfall every time, so tapping keys can't
+  // catch the legs mid-stride
+  if (gait.walk + gait.run < 0.05 && w > 0) stride = 0;
+  const k = Math.min(1, dt*8);
+  gait.idle += ((1-w) - gait.idle)*k; gait.walk += (w*(1-r) - gait.walk)*k; gait.run += (w*r - gait.run)*k;
+  const gs = gait.idle + gait.walk + gait.run || 1;
+  A.idle.setEffectiveWeight(gait.idle/gs*loco); A.walk.setEffectiveWeight(gait.walk/gs*loco); A.run.setEffectiveWeight(gait.run/gs*loco);
+  // walk and run share one stride clock, so blending between them never shuffles the feet
+  const wd = clips.walk.duration, rd = clips.run.duration;
+  stride = (stride + dt*((1-r)*Math.max(0.6, speed/WALK)/wd + r*Math.max(0.7, speed/RUN)/rd)) % 1;
+  A.walk.timeScale = A.run.timeScale = 0;
+  A.walk.time = (info.walk.strike + stride*wd) % wd;
+  A.run.time  = (info.run.strike  + stride*rd) % rd;
   A.Jump_Start.setEffectiveWeight(jstate===1 ? jw : 0);
   A.Jump_air.setEffectiveWeight(jstate===2 ? jw : 0);
   A.Jump_Land.setEffectiveWeight(jstate===3 ? jw : 0);
@@ -219,11 +248,11 @@ function tick(){
     if (!st.down && h < 0.03 && w > 0.1){ st.down = true; stamp(side); }
     if (h > 0.06) st.down = false;
   }
-  if (wasMoving && !moving && speed < 0.3 && jstate === 0){ wasMoving = false;
+  if (wasMoving && !moving && speed < 0.3 && jstate === 0){ wasMoving = false; if (lastMove < 0.35) {} else
     // stopping: both shoes end up side by side, make sure both have a print
     for (const [f, side, st] of feet) if (!st.down){ st.down = true; stamp(side); } }
-  if (moving) wasMoving = true;
-  window.__dbg = {l: B.LeftFoot.getWorldPosition(new THREE.Vector3()).y - restFootY, r: B.RightFoot.getWorldPosition(new THREE.Vector3()).y - restFootY, prints: prints.length};
+  if (moving){ wasMoving = true; lastMove = movingFor; }
+  window.__dbg = {hipYaw: new THREE.Euler().setFromQuaternion(B.Hips.getWorldQuaternion(new THREE.Quaternion()).premultiply(man.quaternion.clone().invert()),'YXZ').toArray().slice(0,3).map(v=>+v.toFixed(2)), jstate, l: B.LeftFoot.getWorldPosition(new THREE.Vector3()).y - restFootY, r: B.RightFoot.getWorldPosition(new THREE.Vector3()).y - restFootY, prints: prints.length};
 
   for (let i=prints.length-1;i>=0;i--){
     const p = prints[i]; p.t += dt;

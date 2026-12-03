@@ -137,27 +137,81 @@ const hat = fedora(); hat.scale.setScalar(0.96/hs.x);
 hat.position.set(0, 0.125/hs.x, 0.012/hs.x); hat.rotation.x = -0.08;
 B.Head.add(hat);
 
-// ---- footprints ----
+// ---- footprints: a dress-shoe print (left foot; the right one is mirrored) ----
 function printTexture(){
-  const c = document.createElement('canvas'); c.width=64; c.height=160;
-  const g = c.getContext('2d'); g.fillStyle='#000';
-  g.beginPath(); g.ellipse(32,52,22,46,0,0,Math.PI*2); g.fill();   // sole
-  g.beginPath(); g.ellipse(32,128,17,26,0,0,Math.PI*2); g.fill();  // heel
-  return new THREE.CanvasTexture(c);
+  const W=256, H=704, c=document.createElement('canvas'); c.width=W; c.height=H; const g=c.getContext('2d');
+  // sole outline: toe at the top, arch cut in on the inside (x small = inner side), separate heel block
+  const sole = new Path2D();
+  sole.moveTo(128,18);
+  sole.bezierCurveTo(196,18, 232,88, 230,170);   // toe round to outer edge
+  sole.bezierCurveTo(228,250, 214,300, 200,360); // outer side of the ball
+  sole.bezierCurveTo(190,410, 178,440, 170,462); // outer waist
+  sole.lineTo(112,470);
+  sole.bezierCurveTo(98,430, 74,380, 52,330);    // inner arch
+  sole.bezierCurveTo(30,280, 26,200, 34,140);
+  sole.bezierCurveTo(44,64, 78,18, 128,18);
+  const heel = new Path2D();
+  heel.moveTo(70,512); heel.lineTo(188,508);
+  heel.bezierCurveTo(196,580, 186,672, 128,684);
+  heel.bezierCurveTo(70,676, 60,590, 70,512);
+  // pressure: ball of the foot and the back of the heel press hardest
+  const press = (cx,cy,rx,ry,a) => { const gr=g.createRadialGradient(cx,cy,0,cx,cy,Math.max(rx,ry)); gr.addColorStop(0,`rgba(0,0,0,${a})`); gr.addColorStop(1,'rgba(0,0,0,0)'); g.fillStyle=gr; g.fillRect(cx-rx,cy-ry,rx*2,ry*2); };
+  g.save(); g.clip(sole);
+  g.fillStyle='rgba(0,0,0,0.72)'; g.fillRect(0,0,W,H);
+  press(140,190,120,150,0.35); press(150,60,80,60,0.2);
+  g.restore();
+  g.save(); g.clip(heel);
+  g.fillStyle='rgba(0,0,0,0.75)'; g.fillRect(0,0,W,H);
+  press(128,630,90,70,0.35);
+  g.restore();
+  // edges of the sole stamp a little harder, like the welt of a real shoe
+  g.lineWidth=7; g.strokeStyle='rgba(0,0,0,0.25)'; g.stroke(sole); g.stroke(heel);
+  // grain: dust doesn't transfer evenly — knock random specks out and add a few darker ones
+  const img=g.getImageData(0,0,W,H), d=img.data;
+  let seed=7; const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+  for (let i=0;i<d.length;i+=4){
+    if (!d[i+3]) continue;
+    const n=rnd();
+    d[i+3] = n<0.18 ? d[i+3]*0.25 : n>0.96 ? Math.min(255,d[i+3]*1.5) : d[i+3]*(0.8+0.3*rnd());
+  }
+  g.putImageData(img,0,0);
+  // worn scuffs across the ball and a few heel lines
+  g.globalCompositeOperation='destination-out'; g.strokeStyle='rgba(0,0,0,0.5)'; g.lineWidth=2;
+  for (let i=0;i<14;i++){ const y=120+rnd()*260, x=40+rnd()*170; g.beginPath(); g.moveTo(x,y); g.lineTo(x+20+rnd()*40,y+(rnd()-0.5)*10); g.stroke(); }
+  for (let y=540;y<670;y+=22){ g.beginPath(); g.moveTo(78,y); g.lineTo(180,y-2); g.stroke(); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
 }
 const printTex = printTexture();
-const printGeo = new THREE.PlaneGeometry(0.13,0.32); printGeo.rotateX(-Math.PI/2); printGeo.rotateY(Math.PI); // toe points forward
+const SHOE_L = 0.285, SHOE_W = 0.105;
+const printGeo = new THREE.PlaneGeometry(SHOE_W, SHOE_L); printGeo.rotateX(-Math.PI/2); printGeo.rotateY(Math.PI); // toe points forward
 const prints = [];
-const HOLD = 3, FADE = 1.2;
-function stamp(side){
-  const foot = side<0 ? B.LeftFoot : B.RightFoot;
-  const p = new THREE.Vector3(); foot.getWorldPosition(p);
-  p.addScaledVector(new THREE.Vector3(Math.sin(man.rotation.y),0,Math.cos(man.rotation.y)), 0.06); // ankle -> middle of the shoe
-  const mat = new THREE.MeshBasicMaterial({map:printTex, transparent:true, opacity:0.85, depthWrite:false});
+const lastPrint = {};
+const HOLD = 3, FADE = 1.4;
+const _a = new THREE.Vector3(), _t = new THREE.Vector3();
+function stamp(side, standing){
+  const foot = side<0 ? B.LeftFoot : B.RightFoot, toe = side<0 ? B.LeftToeBase : B.RightToeBase;
+  foot.getWorldPosition(_a); (toe || foot).getWorldPosition(_t);
+  // point the print exactly where this shoe points, and put it under the whole shoe
+  let dx = _t.x-_a.x, dz = _t.z-_a.z, l = Math.hypot(dx,dz);
+  if (l < 0.02){ dx = Math.sin(man.rotation.y); dz = Math.cos(man.rotation.y); l = 1; }
+  dx/=l; dz/=l;
+  const back = 0.055;                                   // heel sits a little behind the ankle
+  let cx = _a.x - dx*back + dx*SHOE_L/2, cz = _a.z - dz*back + dz*SHOE_L/2;
+  // keep left prints left of his path and right prints right of it (the captured walk crosses the feet
+  // onto one line, which makes a single file of prints)
+  const rx = -Math.cos(man.rotation.y), rz = Math.sin(man.rotation.y);        // his right-hand side
+  const lat = (cx-man.position.x)*rx + (cz-man.position.z)*rz, wantLat = side*0.085;
+  const fix = standing ? 0 : side > 0 ? Math.max(0, wantLat-lat) : Math.min(0, wantLat-lat);
+  cx += rx*fix; cz += rz*fix;
+  const mat = new THREE.MeshBasicMaterial({map:printTex, transparent:true, opacity:0, depthWrite:false, polygonOffset:true, polygonOffsetFactor:-2});
   const m = new THREE.Mesh(printGeo, mat);
-  m.position.set(p.x, 0.01, p.z); m.renderOrder = 1; m.rotation.y = man.rotation.y;
+  m.position.set(cx, 0.002, cz);
+  m.rotation.y = Math.atan2(dx,dz) + (Math.random()-0.5)*0.05;
   if (side>0) m.scale.x = -1;
-  scene.add(m); prints.push({m, t:0});
+  m.renderOrder = 1;
+  lastPrint[side] = new THREE.Vector2(cx, cz);
+  const strength = 0.75 + Math.random()*0.2 + Math.min(0.1, speed*0.03);   // harder steps when running
+  scene.add(m); prints.push({m, t:0, a:strength});
 }
 
 // ---- input ----
@@ -179,7 +233,7 @@ let hinted=false; function hideHint(){ if(!hinted){hinted=true; setTimeout(()=>h
 // ---- loop ----
 let speed = 0, idle = 0, heading = 0, wasMoving = false, movingFor = 0;
 const gait = {idle:1, walk:0, run:0};
-let lastMove = 0, stride = 0;
+let lastMove = 0, stride = 0, settle = 0;
 // jump states: 0 on the floor, 1 winding up, 2 in the air, 3 landing
 let jstate = 0, jt = 0, jumpY = 0, jumpV = 0, jw = 0;
 function jump(){ if (jstate === 0){ jstate = 1; jt = 0; A.Jump_Start.reset().play(); } }
@@ -248,15 +302,25 @@ function tick(){
     if (!st.down && h < 0.03 && w > 0.1){ st.down = true; stamp(side); }
     if (h > 0.06) st.down = false;
   }
-  if (wasMoving && !moving && speed < 0.3 && jstate === 0){ wasMoving = false; if (lastMove < 0.35) {} else
-    // stopping: both shoes end up side by side, make sure both have a print
-    for (const [f, side, st] of feet) if (!st.down){ st.down = true; stamp(side); } }
+  if (wasMoving && !moving && speed < 0.3 && jstate === 0){ wasMoving = false; if (lastMove >= 0.35) settle = 0.55; }
+  // stopping: once his feet have settled side by side, any shoe that moved off its last print leaves a new one
+  if (settle > 0 && (settle -= dt) <= 0 && !moving && jstate === 0){
+    for (const [f, side, st] of feet){
+      f.getWorldPosition(tmp);
+      const toe = side<0 ? B.LeftToeBase : B.RightToeBase, tv = toe.getWorldPosition(new THREE.Vector3());
+      tmp.set((tmp.x+tv.x)/2, 0, (tmp.z+tv.z)/2);
+      const lp = lastPrint[side];
+      if (!lp || Math.hypot(lp.x - tmp.x, lp.y - tmp.z) > 0.07) stamp(side, true);
+      st.down = true;
+    }
+  }
   if (moving){ wasMoving = true; lastMove = movingFor; }
   window.__dbg = {hipYaw: new THREE.Euler().setFromQuaternion(B.Hips.getWorldQuaternion(new THREE.Quaternion()).premultiply(man.quaternion.clone().invert()),'YXZ').toArray().slice(0,3).map(v=>+v.toFixed(2)), jstate, l: B.LeftFoot.getWorldPosition(new THREE.Vector3()).y - restFootY, r: B.RightFoot.getWorldPosition(new THREE.Vector3()).y - restFootY, prints: prints.length};
 
   for (let i=prints.length-1;i>=0;i--){
     const p = prints[i]; p.t += dt;
-    if (p.t > HOLD) p.m.material.opacity = 0.85*Math.max(0, 1-(p.t-HOLD)/FADE);
+    // press in over a split second, hold 3 s, then fade out as if the dust settles
+    p.m.material.opacity = p.a*Math.min(1, p.t/0.08)*(p.t > HOLD ? Math.pow(Math.max(0, 1-(p.t-HOLD)/FADE), 1.6) : 1);
     if (p.t > HOLD+FADE){ scene.remove(p.m); p.m.material.dispose(); prints.splice(i,1); }
   }
 

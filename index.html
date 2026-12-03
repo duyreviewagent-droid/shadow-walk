@@ -6,15 +6,33 @@ html,body{margin:0;height:100%;background:#fff;overflow:hidden;touch-action:none
 canvas{display:block}
 #jumpBtn{position:fixed;right:22px;bottom:60px;width:78px;height:78px;border-radius:50%;border:2px solid #111;background:rgba(255,255,255,.85);color:#111;font:600 14px system-ui;letter-spacing:.08em;touch-action:none}
 #hint{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);color:#999;font-size:14px;letter-spacing:.04em;pointer-events:none;transition:opacity 1s;text-align:center}
+#load{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#fff;color:#111;z-index:10;transition:opacity .5s}
+#load .t{font:600 15px system-ui;letter-spacing:.2em}
+#load .bar{width:min(260px,70vw);height:3px;background:#eee;overflow:hidden}
+#load .bar i{display:block;height:100%;width:0;background:#111;transition:width .2s}
+#load .err{max-width:min(420px,86vw);font:13px/1.5 system-ui;color:#b00;text-align:center;display:none}
+#load button{display:none;font:600 13px system-ui;padding:8px 18px;border:1.5px solid #111;background:#fff;border-radius:6px;cursor:pointer}
 </style>
-<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
 </head><body>
+<div id="load"><div class="t">SHADOW WALK</div><div class="bar"><i id="loadBar"></i></div><div class="err" id="loadErr"></div><button id="loadRetry" onclick="location.reload()">Reload</button></div>
+<script>
+  // if anything fails while starting up, say so instead of leaving a blank page
+  function showLoadError(msg){
+    var e = document.getElementById('loadErr'), b = document.getElementById('loadRetry'), l = document.getElementById('load');
+    if (!e || !l || l.dataset.done) return;
+    e.textContent = 'Couldn\u2019t start: ' + msg; e.style.display = 'block'; b.style.display = 'inline-block';
+  }
+  addEventListener('error', function(ev){ showLoadError(ev.message || (ev.target && ev.target.src) || 'a file failed to load'); }, true);
+  addEventListener('unhandledrejection', function(ev){ showLoadError((ev.reason && ev.reason.message) || String(ev.reason)); });
+  setTimeout(function(){ var l = document.getElementById('load'); if (l && !l.dataset.done) showLoadError('it is taking very long \u2014 check your connection, then reload.'); }, 45000);
+</script>
 <div id="hint">Walk any direction: WASD / arrows, hold the mouse (or a finger) to steer, or a controller stick · Shift to run · Space to jump · M to mute · scroll to zoom</div>
 <script type="module">
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { retarget, analyse, boneMap } from './rig.js';
-import { renderGroove, LOOP, BAR_STARTS, FIRST_DOWNBEAT } from './groove.js';
+import { retarget, analyse, boneMap } from './rig.js?v=20261202c';
+import { renderGroove, LOOP, BAR_STARTS, FIRST_DOWNBEAT } from './groove.js?v=20261202c';
 
 const renderer = new THREE.WebGLRenderer({antialias:true});
 renderer.setPixelRatio(Math.min(devicePixelRatio,2));
@@ -41,7 +59,11 @@ ground.rotation.x = -Math.PI/2; ground.receiveShadow = true; scene.add(ground);
 
 // ---- the man: one smooth skinned body in a suit, everything in black ----
 const loader = new GLTFLoader();
-const [gltf, motion, moves] = await Promise.all(['butler.glb','motion.glb','moves.glb'].map(f => loader.loadAsync(f)));
+const VER = '20261202c';
+const prog = {};
+const showProg = () => { let a = 0, t = 0; for (const k in prog){ a += prog[k][0]; t += prog[k][1] || 3e6; } document.getElementById('loadBar').style.width = (t ? Math.min(100, a/t*100) : 5) + '%'; };
+const loadGLB = f => loader.loadAsync(f + '?v=' + VER, e => { prog[f] = [e.loaded, e.total || 0]; showProg(); });
+const [gltf, motion] = await Promise.all(['butler.glb', 'motion.glb'].map(loadGLB));
 const QS = new URLSearchParams(location.search);
 const man = new THREE.Group(); scene.add(man);
 const body = gltf.scene; man.add(body);
@@ -83,19 +105,17 @@ const restFootY = B.LeftFoot.getWorldPosition(new THREE.Vector3()).y;
 // real motion capture, fitted onto this body
 const clips = retarget(motion.scene, motion.animations.filter(a => ['idle','walk','run'].includes(a.name)), body);
 const FIDGETS = ['agree','headShake','Idle_FoldArms','Idle_ShakeOff','Yes','Idle_Talking'];
-const fc = Object.assign(
-  retarget(motion.scene, motion.animations.filter(a => ['agree','headShake'].includes(a.name)), body),
-  retarget(moves.scene, moves.animations.filter(a => FIDGETS.includes(a.name)), body));
+const fc = {};
 const info = {};
 const posTrack = c => c.tracks.find(t => t.name.endsWith('.position')).values;
 const inPlace = (c, floorErr) => { const v = posTrack(c), x0 = v[0], z0 = v[2]; for (let i=0;i<v.length;i+=3){ v[i]=x0; v[i+1]-=floorErr; v[i+2]=z0; } };
 for (const n of ['idle','walk','run']){ info[n] = analyse(body, clips[n], restFootY); inPlace(clips[n], info[n].floorErr); }
-{ // line every fidget's hips up with the idle (same height, same spot, same heading) so nothing pops or twists
+function alignFidgets(set){ // line every fidget's hips up with the idle (same height, same spot, same heading) so nothing pops or twists
   const hipsName = B.Hips.name + '.quaternion';
   const ref = posTrack(clips.idle);
   const refE = new THREE.Euler().setFromQuaternion(new THREE.Quaternion().fromArray(clips.idle.tracks.find(t => t.name === hipsName).values, 0), 'YXZ');
   const q = new THREE.Quaternion(), e = new THREE.Euler();
-  for (const c of Object.values(fc)){
+  for (const c of Object.values(set)){
     const ja = analyse(body, c, restFootY), v = posTrack(c), dx = ref[0]-v[0], dz = ref[2]-v[2];
     for (let i=0;i<v.length;i+=3){ v[i]+=dx; v[i+1]-=ja.floorErr; v[i+2]+=dz; }
     const t = c.tracks.find(t => t.name === hipsName);
@@ -106,7 +126,13 @@ for (const n of ['idle','walk','run']){ info[n] = analyse(body, clips[n], restFo
 const mixer = new THREE.AnimationMixer(body);
 const A = {};
 for (const n of ['idle','walk','run']){ A[n] = mixer.clipAction(clips[n]); A[n].play(); A[n].setEffectiveWeight(0); }
-for (const n of Object.keys(fc)){ A[n] = mixer.clipAction(fc[n]); A[n].setLoop(n === 'Idle_FoldArms' || n === 'Idle_Talking' ? THREE.LoopRepeat : THREE.LoopOnce); A[n].clampWhenFinished = true; A[n].setEffectiveWeight(0); }
+function addFidgets(set){
+  alignFidgets(set); Object.assign(fc, set);
+  for (const n of Object.keys(set)){ A[n] = mixer.clipAction(set[n]); A[n].setLoop(n === 'Idle_FoldArms' || n === 'Idle_Talking' ? THREE.LoopRepeat : THREE.LoopOnce); A[n].clampWhenFinished = true; A[n].setEffectiveWeight(0); }
+}
+addFidgets(retarget(motion.scene, motion.animations.filter(a => ['agree','headShake'].includes(a.name)), body));
+// the bigger idle-move library comes in the background once he's already walking around
+loader.loadAsync('moves.glb?v=' + VER).then(mv => addFidgets(retarget(mv.scene, mv.animations.filter(a => FIDGETS.includes(a.name)), body))).catch(e => console.warn('idle moves', e));
 const WALK = info.walk.speed || 1.4, RUN = info.run.speed || 3.6;
 
 // ---- fedora ----
@@ -272,7 +298,7 @@ function startMusic(){
   bassGain = ac.createGain(); bassGain.gain.value = 0.75; bassGain.connect(musicGain);
   grooveGain = ac.createGain(); grooveGain.gain.value = 0.42; grooveGain.connect(musicGain);
   musicGain.gain.setTargetAtTime(muted ? 0 : 0.6, ac.currentTime, 0.6);           // gentle fade in at the start
-  fetch('sounds/bass-loop.m4a').then(r => r.arrayBuffer()).then(b => ac.decodeAudioData(b)).then(buf => {
+  fetch('sounds/bass-loop.m4a?v=' + VER).then(r => r.arrayBuffer()).then(b => ac.decodeAudioData(b)).then(buf => {
     const d = buf.getChannelData(0), sr = buf.sampleRate, win = Math.round(sr*0.02);
     const rms = i => { let t = 0; for (let k = i; k < i + win && k < d.length; k++) t += d[k]*d[k]; return Math.sqrt(t/win); };
     // find the recording's first loud moment; bar 1's downbeat is a fixed distance after it
@@ -575,6 +601,7 @@ function tick(){
 }
 camera.position.copy(camOff);
 tick();
+{ const l = document.getElementById('load'); l.dataset.done = 1; l.style.opacity = 0; setTimeout(() => l.remove(), 600); }
 addEventListener('resize',()=>{ camera.aspect=innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth,innerHeight); });
 </script>
 </body></html>

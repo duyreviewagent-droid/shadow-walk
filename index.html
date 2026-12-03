@@ -14,7 +14,7 @@ canvas{display:block}
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { retarget, analyse, boneMap } from './rig.js';
-import { renderGroove } from './groove.js';
+import { renderGroove, LOOP, BAR_STARTS, FIRST_DOWNBEAT } from './groove.js';
 
 const renderer = new THREE.WebGLRenderer({antialias:true});
 renderer.setPixelRatio(Math.min(devicePixelRatio,2));
@@ -264,40 +264,41 @@ function audio(){
 // background music: "Bass Loop", repeating forever. Each new pass starts as the last one's tail is ringing out
 // and the two are crossfaded, so the music never cuts off or drops to silence between loops.
 let musicGain = null, bassGain = null, grooveGain = null;
-const music = { t0: 0, beat: 0 };
+const music = { beats: [] };   // absolute times (AudioContext clock) of every beat scheduled so far
 function startMusic(){
   // music bus: bass + groove -> gentle limiter -> out
   const lim = ac.createDynamicsCompressor(); lim.threshold.value = -6; lim.ratio.value = 10; lim.attack.value = 0.003; lim.release.value = 0.2;
   musicGain = ac.createGain(); musicGain.gain.value = 0; musicGain.connect(lim).connect(ac.destination);
   bassGain = ac.createGain(); bassGain.gain.value = 0.75; bassGain.connect(musicGain);
-  grooveGain = ac.createGain(); grooveGain.gain.value = 0.62; grooveGain.connect(musicGain);
+  grooveGain = ac.createGain(); grooveGain.gain.value = 0.42; grooveGain.connect(musicGain);
   musicGain.gain.setTargetAtTime(muted ? 0 : 0.6, ac.currentTime, 0.6);           // gentle fade in at the start
   fetch('sounds/bass-loop.m4a').then(r => r.arrayBuffer()).then(b => ac.decodeAudioData(b)).then(buf => {
     const d = buf.getChannelData(0), sr = buf.sampleRate, win = Math.round(sr*0.02);
     const rms = i => { let t = 0; for (let k = i; k < i + win && k < d.length; k++) t += d[k]*d[k]; return Math.sqrt(t/win); };
-    // where the music really starts (skip the quiet lead-in) — the next pass is lined up to begin there
+    // find the recording's first loud moment; bar 1's downbeat is a fixed distance after it
     let onset = 0; while (onset < d.length*0.3 && rms(onset) < 0.08) onset += win/2;
-    const overlap = Math.max(0.12, onset/sr);      // the quiet lead-in plays under the last pass's ringing tail
-    const period = buf.duration - overlap;         // = 16 beats: the bass's own loop length
-    music.beat = period/16;
+    const downOff = onset/sr + FIRST_DOWNBEAT;     // seconds into the file where bar 1 lands
+    const period = LOOP;                           // 6 bars of 4: the bass's own loop length
+    // every beat of one pass (seconds after bar 1's downbeat): 4 per bar, inside the real (hand-played) bars
+    const passBeats = [];
+    for (let i = 0; i < 6; i++){ const b0 = BAR_STARTS[i], b1 = i < 5 ? BAR_STARTS[i+1] : LOOP; for (let k = 0; k < 4; k++) passBeats.push(b0 + k*(b1-b0)/4); }
     let next = ac.currentTime + 0.05;
-    music.t0 = next + overlap;                     // first downbeat (the clock the dancing follows)
     let groove = null;
-    // the funk parts are rendered once to exactly one loop, then started on the bass's downbeat every pass
-    renderGroove(period).then(g => { groove = g; }).catch(e => console.warn('groove', e));
+    // the phonk beat is rendered once to exactly one loop, then started on the bass's bar-1 downbeat every pass
+    renderGroove().then(g => { groove = g; }).catch(e => console.warn('groove', e));
     const play = at => {
       const src = ac.createBufferSource(), g = ac.createGain(), duck = ac.createGain(); src.buffer = buf;
-      // short fades at both ends so nothing clicks; the tail rings right up to the next pass's first beat
       const F = 0.04;
       g.gain.setValueAtTime(0.0001, at); g.gain.linearRampToValueAtTime(1, at + F);
       g.gain.setValueAtTime(1, at + buf.duration - F); g.gain.linearRampToValueAtTime(0.0001, at + buf.duration);
       src.connect(g).connect(duck).connect(bassGain); src.start(at); src.stop(at + buf.duration + 0.05);
+      const down = at + downOff;                   // this pass's bar-1 downbeat
+      for (const b of passBeats) music.beats.push(down + b);
       if (groove){
-        const down = at + overlap;                 // this pass's first downbeat
         const gs = ac.createBufferSource(); gs.buffer = groove.buffer; gs.connect(grooveGain);
         gs.start(down); gs.stop(down + period + 0.01);
-        // the bass ducks a touch under every kick, so the two breathe together
-        for (const k of groove.kicks){ const t = down + k; duck.gain.setValueAtTime(1, t); duck.gain.linearRampToValueAtTime(0.72, t + 0.01); duck.gain.setTargetAtTime(1, t + 0.02, 0.07); }
+        // the bass ducks under every kick, so the two pump together
+        for (const k of groove.kicks){ const t = down + k; duck.gain.setValueAtTime(1, t); duck.gain.linearRampToValueAtTime(0.7, t + 0.008); duck.gain.setTargetAtTime(1, t + 0.02, 0.06); }
       }
     };
     const schedule = () => { while (next < ac.currentTime + 3){ play(next); next += period; } };
@@ -337,7 +338,7 @@ function sfxLand(hard){ if (!ac || muted) return; const t = ac.currentTime; sfxS
 function sfxCloth(){ if (!ac || muted) return; burst(ac.currentTime, 1200 + Math.random()*800, 0.6, 0.35, 0.025, 700); }
 
 // ---- loop ----
-let padJump = false, moveDir = 0, airBlend = 0, bounceAmt = 0;
+let padJump = false, moveDir = 0, airBlend = 0, bounceAmt = 0, beatCount = 0, lastPh = 0;
 let speed = 0, idle = 0, heading = 0, wasMoving = false, movingFor = 0, commit = 0;
 let lastMove = 0, stride = 0, settle = 0, walking = 0;
 // jump: 0 on the floor, 1 crouching to push off, 2 in the air, 3 landing
@@ -485,13 +486,20 @@ function tick(){
     }
   }
   // ---- grooving: standing still with the music on, he bounces on the beat and nods along ----
-  const grooveOn = ac && music.beat && !muted && jstate === 0 && !moving && speed < 0.1 && ac.currentTime > music.t0;
+  let beatPh = 0, beatIdx = -1;
+  if (ac && music.beats.length){
+    const now = ac.currentTime;
+    while (music.beats.length > 2 && music.beats[1] <= now) music.beats.shift();
+    if (music.beats[0] <= now && music.beats[1] > now){ beatIdx = 1; beatPh = (now - music.beats[0])/(music.beats[1] - music.beats[0]); }
+  }
+  const grooveOn = beatIdx > 0 && !muted && jstate === 0 && !moving && speed < 0.1;
   bounceAmt += ((grooveOn ? 1 : 0) - bounceAmt)*Math.min(1, dt*(grooveOn ? 1.2 : 6));
   if (bounceAmt > 0.01){
-    const ph = ((ac.currentTime - music.t0) / music.beat) % 1;           // 0 = on the beat
+    const ph = beatPh;                                                   // 0 = on the beat
+    beatCount += (ph < lastPh) ? 1 : 0; lastPh = ph;
     const dip = Math.pow(0.5 + 0.5*Math.cos(ph*Math.PI*2), 2.2);         // knees give on each beat, quick and springy
     const b = bounceAmt*(1 - fw*0.6);
-    const sway = Math.sin(((ac.currentTime - music.t0) / music.beat) * Math.PI) * 0.05 * b;   // side to side every 2 beats
+    const sway = Math.sin((beatCount + ph) * Math.PI) * 0.05 * b;                             // side to side every 2 beats
     for (const [up, lo, ft] of [[B.LeftUpLeg, B.LeftLeg, B.LeftFoot], [B.RightUpLeg, B.RightLeg, B.RightFoot]]){
       const a = 0.16*dip*b; turn(up, LEFT, -a); turn(lo, LEFT, 2*a); turn(ft, LEFT, -a);
     }
@@ -546,7 +554,7 @@ function tick(){
   }
   if (moving){ wasMoving = true; lastMove = movingFor; }
   window.__land = () => `${jstate}:${(man.position.y+body.position.y).toFixed(3)}/${(B.LeftFoot.getWorldPosition(new THREE.Vector3()).y-restFootY).toFixed(3)}`;
-  window.__music = () => [ac && ac.state, ac && +ac.currentTime.toFixed(2), +music.t0.toFixed(2), +music.beat.toFixed(3), +bounceAmt.toFixed(2), muted];
+  window.__music = () => [ac && ac.state, ac && +ac.currentTime.toFixed(2), music.beats.length, +bounceAmt.toFixed(2), muted];
   window.__man = () => [man.position.x, man.position.z]; window.__head = () => heading;
   window.__dbg = {jstate, jump: jv && jv.name, fidget: fidget && fidget.n, speed: +speed.toFixed(2), w: +w.toFixed(2), swing: swing.toArray().map(v=>+v.toFixed(3)), flare:+flare.toFixed(3), prints: prints.length,
     tilt: +new THREE.Euler().setFromQuaternion(B.Hips.getWorldQuaternion(new THREE.Quaternion()).premultiply(man.quaternion.clone().invert()),'YXZ').z.toFixed(3)};

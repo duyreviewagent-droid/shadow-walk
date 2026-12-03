@@ -6,11 +6,12 @@ html,body{margin:0;height:100%;background:#fff;overflow:hidden;touch-action:none
 canvas{display:block}
 #hint{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);color:#999;font-size:14px;letter-spacing:.04em;pointer-events:none;transition:opacity 1s;text-align:center}
 </style>
-<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}</script>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
 </head><body>
-<div id="hint">WASD / arrows to walk · Shift to run · click or tap to walk there</div>
+<div id="hint">WASD / arrows to walk · Shift to run · scroll to zoom · click or tap to walk there</div>
 <script type="module">
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 const renderer = new THREE.WebGLRenderer({antialias:true});
 renderer.setPixelRatio(Math.min(devicePixelRatio,2));
@@ -35,37 +36,68 @@ scene.add(sun, sun.target);
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(400,400), new THREE.ShadowMaterial({opacity:0.12}));
 ground.rotation.x = -Math.PI/2; ground.receiveShadow = true; scene.add(ground);
 
-// ---- the man (fully black, 3D) ----
-const black = new THREE.MeshStandardMaterial({color:0x050505, roughness:0.45, metalness:0.1});
-const part = (geo, parent, x=0, y=0, z=0) => { const m = new THREE.Mesh(geo, black); m.position.set(x,y,z); m.castShadow = true; parent.add(m); return m; };
-const cap = (r,l) => new THREE.CapsuleGeometry(r,l,6,14);
-const joint = (parent,x,y,z) => { const g = new THREE.Group(); g.position.set(x,y,z); parent.add(g); return g; };
-
+// ---- the man: detailed rigged model, painted fully black ----
 const man = new THREE.Group(); scene.add(man);
-const hips = joint(man,0,0.98,0);
-const torso = joint(hips,0,0,0);
-part(cap(0.17,0.38), torso, 0,0.32,0).scale.set(1.15,1,0.75);
-part(cap(0.15,0.12), hips, 0,0,0).scale.set(1.2,1,0.8);
-const neck = joint(torso,0,0.62,0);
-part(cap(0.05,0.06), neck, 0,0.04,0);
-const head = part(new THREE.SphereGeometry(0.12,24,18), neck, 0,0.2,0); head.scale.set(0.9,1.1,1);
+const gltf = await new GLTFLoader().loadAsync('soldier.glb');
+const body = gltf.scene; body.rotation.y = Math.PI; man.add(body);
+body.traverse(o => {
+  if (!o.isMesh) return;
+  o.castShadow = true; o.frustumCulled = false;
+  const old = o.material;
+  // keep the original normal map so every fold, seam and muscle still catches the light
+  o.material = new THREE.MeshPhysicalMaterial({color:0x070707, roughness:0.42, metalness:0.15,
+    clearcoat:0.25, clearcoatRoughness:0.5, normalMap: old.normalMap || null, normalScale: new THREE.Vector2(1.4,1.4)});
+});
+const bone = n => body.getObjectByName('mixamorig'+n);
+const footL = bone('LeftToeBase') || bone('LeftFoot'), footR = bone('RightToeBase') || bone('RightFoot');
+const headBone = bone('Head');
 
-function limb(parent,x,y,upper,lower,r,foot){
-  const top = joint(parent,x,y,0);
-  part(cap(r,upper-2*r), top, 0,-upper/2,0);
-  part(new THREE.SphereGeometry(r*1.05,14,10), top);           // shoulder / hip ball
-  const mid = joint(top,0,-upper,0);
-  part(new THREE.SphereGeometry(r*0.95,14,10), mid);           // elbow / knee
-  part(cap(r*0.85,lower-2*r), mid, 0,-lower/2,0);
-  let end = null;
-  if (foot){ end = joint(mid,0,-lower,0); part(new THREE.BoxGeometry(0.1,0.07,0.24), end, 0,-0.02,0.05).geometry.translate(0,0,0); }
-  else part(new THREE.SphereGeometry(r*0.95,12,10), mid, 0,-lower-0.02,0);
-  return {top,mid,end};
+// ---- fedora ----
+function fedora(){
+  const g = new THREE.Group();
+  const felt = new THREE.MeshPhysicalMaterial({color:0x080808, roughness:0.75, sheen:1, sheenColor:new THREE.Color(0x444444), sheenRoughness:0.6});
+  const satin = new THREE.MeshPhysicalMaterial({color:0x020202, roughness:0.22, clearcoat:0.8});
+  // brim: lathe profile, curled up at the sides
+  const brimPts = [[0.095,0],[0.13,0.002],[0.165,0.01],[0.172,0.016],[0.17,0.02],[0.16,0.014],[0.13,0.007],[0.095,0.006]].map(([x,y])=>new THREE.Vector2(x,y));
+  const brimGeo = new THREE.LatheGeometry(brimPts, 64);
+  const pos = brimGeo.attributes.position;
+  for (let i=0;i<pos.count;i++){ const x=pos.getX(i), z=pos.getZ(i), r=Math.hypot(x,z), a=Math.atan2(z,x);
+    const side = Math.pow(Math.abs(Math.cos(a)),2);                 // sides curl up, front dips
+    const front = Math.max(0, Math.sin(a));
+    pos.setY(i, pos.getY(i) + Math.max(0,r-0.1)*(side*0.55 - front*0.25)); pos.setZ(i, z*1.12); }
+  brimGeo.computeVertexNormals();
+  const brim = new THREE.Mesh(brimGeo, felt); g.add(brim);
+  // crown: tapered, with a centre crease and front pinches
+  const crownPts = [[0.0,0.135],[0.03,0.132],[0.07,0.128],[0.088,0.115],[0.094,0.08],[0.098,0.03],[0.1,0.0]].map(([x,y])=>new THREE.Vector2(x,y)).reverse();
+  const crownGeo = new THREE.LatheGeometry(crownPts, 64);
+  const cp = crownGeo.attributes.position;
+  for (let i=0;i<cp.count;i++){ let x=cp.getX(i), y=cp.getY(i), z=cp.getZ(i);
+    const top = Math.max(0,(y-0.09)/0.045);
+    y -= 0.03*top*Math.exp(-(x*x)/0.0012);                                  // teardrop crease along the top
+    if (z>0 && y>0.06){ const pinch = Math.exp(-Math.pow((z-0.07)/0.03,2))*(y-0.06)/0.07; x *= 1-0.22*pinch; } // front pinch
+    cp.setXYZ(i, x, y, z*1.12); }
+  crownGeo.computeVertexNormals();
+  const crown = new THREE.Mesh(crownGeo, felt); crown.position.y = 0.004; g.add(crown);
+  const band = new THREE.Mesh(new THREE.CylinderGeometry(0.1005,0.1015,0.026,64,1,true), satin);
+  band.scale.z = 1.12; band.position.y = 0.02; g.add(band);
+  const bow = new THREE.Mesh(new THREE.BoxGeometry(0.012,0.03,0.035), satin); bow.position.set(-0.1,0.02,-0.02); g.add(bow);
+  g.traverse(o=>{ if(o.isMesh){ o.castShadow = true; o.material.side = THREE.DoubleSide; } });
+  return g;
 }
-const legL = limb(hips, 0.1,-0.05, 0.45,0.44, 0.075, true);
-const legR = limb(hips,-0.1,-0.05, 0.45,0.44, 0.075, true);
-const armL = limb(torso, 0.25,0.56, 0.3,0.28, 0.055, false);
-const armR = limb(torso,-0.25,0.56, 0.3,0.28, 0.055, false);
+man.updateMatrixWorld(true);
+const ws = new THREE.Vector3(); headBone.getWorldScale(ws);
+const hat = fedora(); hat.scale.setScalar(1.18/ws.x);
+hat.position.set(0, 0.148/ws.x, 0.03/ws.x); hat.rotation.x = -0.08;
+headBone.add(hat);
+
+// ---- animation ----
+const mixer = new THREE.AnimationMixer(body);
+const clip = n => gltf.animations.find(a => a.name === n);
+const acts = {idle: mixer.clipAction(clip('Idle')), walk: mixer.clipAction(clip('Walk')), run: mixer.clipAction(clip('Run'))};
+for (const a of Object.values(acts)){ a.play(); a.setEffectiveWeight(0); }
+acts.idle.setEffectiveWeight(1);
+// keep walk + run in step so blending between them doesn't stutter
+acts.run.timeScale = acts.run.getClip().duration/acts.walk.getClip().duration;
 
 // ---- footprints ----
 function printTexture(){
@@ -80,8 +112,9 @@ const printGeo = new THREE.PlaneGeometry(0.13,0.32); printGeo.rotateX(-Math.PI/2
 const prints = [];
 const HOLD = 3, FADE = 1.2;
 function stamp(side){
-  const foot = side<0 ? legL.end : legR.end;
+  const foot = side<0 ? footL : footR;
   const p = new THREE.Vector3(); foot.getWorldPosition(p);
+  p.addScaledVector(new THREE.Vector3(Math.sin(man.rotation.y),0,Math.cos(man.rotation.y)), -0.07); // toe bone -> middle of the shoe
   const mat = new THREE.MeshBasicMaterial({map:printTex, transparent:true, opacity:0.85, depthWrite:false});
   const m = new THREE.Mesh(printGeo, mat);
   m.position.set(p.x, 0.003, p.z); m.rotation.y = man.rotation.y;
@@ -104,9 +137,12 @@ renderer.domElement.addEventListener('pointerdown', e => {
 let hinted=false; function hideHint(){ if(!hinted){hinted=true; setTimeout(()=>hint.style.opacity=0,2500);} }
 
 // ---- loop ----
-let phase = 0, speed = 0, idle = 0, lastSide = 0, heading = 0;
+let speed = 0, idle = 0, heading = 0;
+const tmp = new THREE.Vector3(), GROUND = 0.045;
 const clock = new THREE.Clock();
 const camOff = new THREE.Vector3(0,5.5,5);
+let zoom = 1;
+addEventListener('wheel', e => { zoom = Math.min(1.8, Math.max(0.3, zoom*Math.exp(e.deltaY*0.001))); }, {passive:true});
 function wander(){ const a=Math.random()*Math.PI*2, d=3+Math.random()*5; target = new THREE.Vector3(man.position.x+Math.cos(a)*d,0,man.position.z+Math.sin(a)*d); }
 
 function tick(){
@@ -128,26 +164,20 @@ function tick(){
   man.position.x += Math.sin(man.rotation.y)*speed*dt;
   man.position.z += Math.cos(man.rotation.y)*speed*dt;
 
-  // walk cycle: one stride per ~1.3 m
-  const amt = Math.min(1, speed/1.5), r = speed/3.6;
-  phase += speed*dt*(Math.PI*2/1.35);
-  const s = Math.sin(phase), c = Math.cos(phase);
-  const sw = 0.5*amt + 0.25*r;
-  legL.top.rotation.x =  s*sw;  legR.top.rotation.x = -s*sw;
-  legL.mid.rotation.x = Math.max(0,-c)*0.9*amt + 0.05; legR.mid.rotation.x = Math.max(0,c)*0.9*amt + 0.05;
-  legL.end.rotation.x = -legL.top.rotation.x*0.4 - legL.mid.rotation.x*0.3;
-  legR.end.rotation.x = -legR.top.rotation.x*0.4 - legR.mid.rotation.x*0.3;
-  armL.top.rotation.x = -s*sw*0.9; armR.top.rotation.x = s*sw*0.9;
-  armL.mid.rotation.x = -(0.25+0.4*r)*amt; armR.mid.rotation.x = -(0.25+0.4*r)*amt;
-  armL.top.rotation.z = 0.08; armR.top.rotation.z = -0.08;
-  hips.position.y = 0.98 + Math.abs(c)*0.035*amt - 0.03*amt - 0.04*r;
-  hips.rotation.y = s*0.12*amt; torso.rotation.y = -s*0.22*amt;
-  torso.rotation.x = 0.04 + 0.15*r; hips.rotation.z = c*0.04*amt;
+  // blend idle / walk / run by speed, and match the stride to how fast he actually moves
+  const w = Math.min(1, speed/1.5), rr = Math.max(0, Math.min(1,(speed-1.5)/2.1));
+  acts.idle.setEffectiveWeight(1-w); acts.walk.setEffectiveWeight(w*(1-rr)); acts.run.setEffectiveWeight(w*rr);
+  mixer.timeScale = speed < 0.05 ? 1 : (speed/(1.5*(1-rr) + 3.6*rr)) * (1-rr*0.15) + 0.0001;
+  mixer.update(dt);
+  man.updateMatrixWorld(true);
 
-  // a foot lands at full stride, when the cosine crosses zero
-  const side = Math.sign(c);
-  if (amt > 0.2 && side !== lastSide && lastSide !== 0) stamp(side<0 ? 1 : -1);
-  lastSide = side || lastSide;
+  // footprint when a foot comes down onto the floor
+  for (const [f,side] of [[footL,-1],[footR,1]]){
+    f.getWorldPosition(tmp);
+    if (f.userData.up && tmp.y < GROUND && w > 0.3){ f.userData.up = false; stamp(side); }
+    if (tmp.y > GROUND + 0.05) f.userData.up = true;
+  }
+  window.__dbg = {l: footL.getWorldPosition(new THREE.Vector3()).y, r: footR.getWorldPosition(new THREE.Vector3()).y};
 
   for (let i=prints.length-1;i>=0;i--){
     const p = prints[i]; p.t += dt;
@@ -155,9 +185,9 @@ function tick(){
     if (p.t > HOLD+FADE){ scene.remove(p.m); p.m.material.dispose(); prints.splice(i,1); }
   }
 
-  const camGoal = man.position.clone().add(camOff);
+  const camGoal = man.position.clone().addScaledVector(camOff, zoom);
   camera.position.lerp(camGoal, Math.min(1,dt*3));
-  camera.lookAt(man.position.x, 0.8, man.position.z);
+  camera.lookAt(man.position.x, 0.8 + (1-zoom)*0.6, man.position.z);
   sun.position.set(man.position.x+4,10,man.position.z+3); sun.target.position.copy(man.position);
 
   renderer.render(scene,camera);

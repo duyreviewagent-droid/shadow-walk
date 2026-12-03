@@ -243,9 +243,28 @@ let ac = null, stepBufs = [], muted = false;
 function audio(){
   if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
   try { ac = new (window.AudioContext || window.webkitAudioContext)(); } catch { return; }
+  startMusic();
   for (let i=0;i<5;i++) fetch(`sounds/step${i}.wav`).then(r => r.arrayBuffer()).then(b => ac.decodeAudioData(b)).then(bf => stepBufs.push(bf)).catch(()=>{});
 }
-addEventListener('keydown', e => { if (e.code === 'KeyM') muted = !muted; audio(); });
+// background music: "Bass Loop", restarting the instant it ends (gapless, so no pause between loops)
+let musicGain = null;
+function startMusic(){
+  musicGain = ac.createGain(); musicGain.gain.value = muted ? 0 : 0.45; musicGain.connect(ac.destination);
+  fetch('sounds/bass-loop.m4a').then(r => r.arrayBuffer()).then(b => ac.decodeAudioData(b)).then(buf => {
+    // m4a files carry a few ms of encoder silence at each end: loop only the part with sound in it
+    const d = buf.getChannelData(0), th = 0.0015;
+    let a = 0, z = d.length - 1;
+    while (a < d.length && Math.abs(d[a]) < th) a++;
+    while (z > a && Math.abs(d[z]) < th) z--;
+    const src = ac.createBufferSource(); src.buffer = buf; src.loop = true;
+    src.loopStart = a / buf.sampleRate; src.loopEnd = (z + 1) / buf.sampleRate;
+    src.connect(musicGain); src.start(0, src.loopStart);
+  }).catch(() => {});
+}
+addEventListener('keydown', e => {
+  if (e.code === 'KeyM'){ muted = !muted; if (musicGain) musicGain.gain.setTargetAtTime(muted ? 0 : 0.45, ac.currentTime, 0.05); }
+  audio();
+});
 addEventListener('pointerdown', audio);
 function noise(dur){ const b = ac.createBuffer(1, Math.ceil(ac.sampleRate*dur), ac.sampleRate), d = b.getChannelData(0); for (let i=0;i<d.length;i++) d[i] = Math.random()*2-1; return b; }
 function burst(t, f, q, dur, g, f2){

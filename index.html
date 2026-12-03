@@ -4,11 +4,12 @@
 <style>
 html,body{margin:0;height:100%;background:#fff;overflow:hidden;touch-action:none;font-family:system-ui,sans-serif}
 canvas{display:block}
+#jumpBtn{position:fixed;right:22px;bottom:60px;width:78px;height:78px;border-radius:50%;border:2px solid #111;background:rgba(255,255,255,.85);color:#111;font:600 14px system-ui;letter-spacing:.08em;touch-action:none}
 #hint{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);color:#999;font-size:14px;letter-spacing:.04em;pointer-events:none;transition:opacity 1s;text-align:center}
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
 </head><body>
-<div id="hint">WASD / arrows to walk · Shift to run · Space to jump (double-tap on phones) · M to mute · scroll to zoom · click or tap to walk there</div>
+<div id="hint">Walk any direction: WASD / arrows, hold the mouse (or a finger) to steer, or a controller stick · Shift to run · Space to jump · M to mute · scroll to zoom</div>
 <script type="module">
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -226,16 +227,29 @@ function stamp(side, standing, quiet){
 const keys = {};
 addEventListener('keydown', e => { keys[e.code]=true; if (e.code==='Space'){ e.preventDefault(); jump(); } else target=null; hideHint(); });
 addEventListener('keyup', e => keys[e.code]=false);
-let lastTap = 0;
-renderer.domElement.addEventListener('pointerdown', e => { const t = performance.now(); if (t-lastTap < 300) jump(); lastTap = t; });
-let target = null;
+let lastTap = 0, target = null;
 const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), plane = new THREE.Plane(new THREE.Vector3(0,1,0),0);
+const steer = { on:false, id:null, x:0, y:0, t0:0 };
+function groundAt(x, y){ ndc.set(x/innerWidth*2-1, -(y/innerHeight)*2+1); ray.setFromCamera(ndc,camera); const h = new THREE.Vector3(); return ray.ray.intersectPlane(plane,h) ? h : null; }
 renderer.domElement.addEventListener('pointerdown', e => {
-  ndc.set(e.clientX/innerWidth*2-1, -(e.clientY/innerHeight)*2+1);
-  ray.setFromCamera(ndc,camera); const hit = new THREE.Vector3();
-  if (ray.ray.intersectPlane(plane,hit)) target = hit;
-  hideHint();
+  const t = performance.now(); if (t-lastTap < 300) jump(); lastTap = t;
+  steer.on = true; steer.id = e.pointerId; steer.x = e.clientX; steer.y = e.clientY; steer.t0 = t; target = null;
+  renderer.domElement.setPointerCapture?.(e.pointerId); hideHint();
 });
+renderer.domElement.addEventListener('pointermove', e => { if (steer.on && e.pointerId === steer.id){ steer.x = e.clientX; steer.y = e.clientY; } });
+const endSteer = e => {
+  if (!steer.on || e.pointerId !== steer.id) return;
+  steer.on = false;
+  if (performance.now() - steer.t0 < 220) target = groundAt(e.clientX, e.clientY);   // a quick tap: walk to that spot
+};
+renderer.domElement.addEventListener('pointerup', endSteer);
+renderer.domElement.addEventListener('pointercancel', endSteer);
+// a jump button for touch screens
+if (matchMedia('(pointer: coarse)').matches){
+  const jb = document.createElement('button'); jb.id = 'jumpBtn'; jb.textContent = 'JUMP';
+  jb.addEventListener('pointerdown', e => { e.stopPropagation(); e.preventDefault(); jump(); });
+  document.body.appendChild(jb);
+}
 let hinted=false; function hideHint(){ if(!hinted){hinted=true; setTimeout(()=>hint.style.opacity=0,2500);} }
 
 // ---- sound: real shoe recordings + a few synthesised bits ----
@@ -305,6 +319,7 @@ function sfxLand(hard){ if (!ac || muted) return; const t = ac.currentTime; sfxS
 function sfxCloth(){ if (!ac || muted) return; burst(ac.currentTime, 1200 + Math.random()*800, 0.6, 0.35, 0.025, 700); }
 
 // ---- loop ----
+const keyDir = { a:0, on:false }; let padJump = false;
 let speed = 0, idle = 0, heading = 0, wasMoving = false, movingFor = 0, commit = 0;
 let lastMove = 0, stride = 0, settle = 0, walking = 0;
 // jump: 0 on the floor, 1 crouching to push off, 2 in the air, 3 landing
@@ -351,9 +366,33 @@ let lastRot = 0, flare = 0;
 
 function tick(){
   const dt = Math.min(clock.getDelta(), 0.05);
-  let dx = (keys.KeyD||keys.ArrowRight?1:0)-(keys.KeyA||keys.ArrowLeft?1:0);
-  let dz = (keys.KeyS||keys.ArrowDown?1:0)-(keys.KeyW||keys.ArrowUp?1:0);
-  const run = keys.ShiftLeft||keys.ShiftRight;
+  // keyboard: the arrows/WASD give a target direction and his direction sweeps round to it smoothly,
+  // so he passes through every angle in between instead of snapping between 8
+  let kx = (keys.KeyD||keys.ArrowRight?1:0)-(keys.KeyA||keys.ArrowLeft?1:0);
+  let kz = (keys.KeyS||keys.ArrowDown?1:0)-(keys.KeyW||keys.ArrowUp?1:0);
+  let run = keys.ShiftLeft||keys.ShiftRight, mag = 1, dx = 0, dz = 0;
+  if (kx || kz){
+    const ta = Math.atan2(kx, kz);
+    if (!keyDir.on){ keyDir.a = ta; keyDir.on = true; }
+    let d = Math.atan2(Math.sin(ta-keyDir.a), Math.cos(ta-keyDir.a));
+    keyDir.a += Math.sign(d)*Math.min(Math.abs(d), dt*5.5);
+    dx = Math.sin(keyDir.a); dz = Math.cos(keyDir.a); target = null;
+  } else keyDir.on = false;
+  // controller: left stick at any angle; how far you push it sets how fast he goes
+  const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+  for (const gp of pads){ if (!gp) continue;
+    const ax = gp.axes[0]||0, ay = gp.axes[1]||0, m = Math.hypot(ax, ay);
+    if (m > 0.18 && !dx && !dz){ dx = ax/m; dz = ay/m; mag = Math.min(1, (m-0.18)/0.7); target = null; }
+    if (gp.buttons[0]?.pressed && !padJump){ jump(); } padJump = !!gp.buttons[0]?.pressed;
+    if (gp.buttons[7]?.pressed || gp.buttons[10]?.pressed || gp.buttons[5]?.pressed) run = true;
+    if (m > 0.97 && gp.buttons[10]?.pressed) run = true;
+  }
+  // mouse / finger held down: walk toward it, whatever the angle
+  if (steer.on && !dx && !dz && performance.now() - steer.t0 > 120){
+    const g = groundAt(steer.x, steer.y);
+    if (g){ const tx = g.x-man.position.x, tz = g.z-man.position.z, d = Math.hypot(tx,tz);
+      if (d > 0.35){ dx = tx/d; dz = tz/d; if (d > 7) run = true; } }
+  }
   if (!dx && !dz && target){
     const tx = target.x-man.position.x, tz = target.z-man.position.z, d = Math.hypot(tx,tz);
     if (d < 0.15) target = null; else { dx = tx/d; dz = tz/d; }
@@ -366,7 +405,7 @@ function tick(){
   movingFor = moving ? movingFor + dt : 0;
   if (moving || jstate) { idle = 0; stopFidget(); } else idle += dt;
 
-  const want = moving ? (run ? RUN : WALK) : 0;
+  const want = moving ? (run ? RUN : WALK*(0.45 + 0.55*mag)) : 0;
   if (jstate !== 2){                                   // no pushing yourself around in mid-air
     if (want > speed) speed = Math.min(want, speed + 4.2*dt); else speed = Math.max(want, speed - 5.5*dt);
   }
@@ -468,6 +507,7 @@ function tick(){
     }
   }
   if (moving){ wasMoving = true; lastMove = movingFor; }
+  window.__man = () => [man.position.x, man.position.z]; window.__head = () => heading;
   window.__dbg = {jstate, jump: jv && jv.name, fidget: fidget && fidget.n, speed: +speed.toFixed(2), w: +w.toFixed(2), swing: swing.toArray().map(v=>+v.toFixed(3)), flare:+flare.toFixed(3), prints: prints.length,
     tilt: +new THREE.Euler().setFromQuaternion(B.Hips.getWorldQuaternion(new THREE.Quaternion()).premultiply(man.quaternion.clone().invert()),'YXZ').z.toFixed(3)};
 

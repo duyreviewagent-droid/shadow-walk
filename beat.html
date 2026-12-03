@@ -31,9 +31,11 @@ label.ctl output{font-variant-numeric:tabular-nums;min-width:44px;color:var(--in
 .cell.ph{outline:2px solid var(--acc);outline-offset:1px}
 .vol{width:60px;accent-color:var(--ink)}
 .steps{display:contents}
+.grp{grid-column:1/-1;font:700 11px system-ui;letter-spacing:.24em;padding:12px 0 4px;border-bottom:1px solid var(--line);margin-bottom:2px}
+.grp.g-hardtekk{color:#e0301e}.grp.g-funk{color:#b8860b}
 .num{font-size:10px;color:var(--mut);text-align:center}
 .foot{margin-top:18px;color:var(--mut);font-size:12px;line-height:1.6}
-.row-fill{display:flex;align-items:center;gap:10px;margin-top:14px;font-size:12px}
+.row-fill{display:flex;flex-wrap:wrap;align-items:center;gap:10px 24px;margin-top:14px;font-size:12px}
 #status{font-size:12px;color:var(--mut)}
 @media (max-width:640px){
   .grid{grid-template-columns:52px repeat(16,minmax(0,1fr));gap:2px}
@@ -56,6 +58,7 @@ label.ctl output{font-variant-numeric:tabular-nums;min-width:44px;color:var(--in
     <label class="ctl">NUDGE <input type="range" id="nudge" min="-60" max="60" value="0"><output id="nudgeO">0 ms</output></label>
     <label class="ctl">VOLUME <input type="range" id="vol" min="0" max="100" value="80"><output id="volO">80</output></label>
     <button id="copy">COPY LINK</button>
+    <button id="wav">DOWNLOAD WAV</button>
     <span id="status">loading the bass…</span>
   </div>
 
@@ -68,6 +71,7 @@ label.ctl output{font-variant-numeric:tabular-nums;min-width:44px;color:var(--in
 
   <div class="row-fill">
     <label class="ctl"><input type="checkbox" id="fill" checked> CATCH-UP FILL at the end of every loop (bar 6)</label>
+    <label class="ctl"><input type="checkbox" id="hyper"> <b>HYPER</b> — hats, shaker, rumble, zaps and wah go double-time</label>
   </div>
 
   <p class="foot">
@@ -81,7 +85,7 @@ label.ctl output{font-variant-numeric:tabular-nums;min-width:44px;color:var(--in
 <script type="module">
 // ------------------------------------------------------------------------------------------------
 // timing: measured from the recording (same numbers the game uses)
-import { LOOP, BAR_STARTS, FIRST_DOWNBEAT } from './groove.js?v=20261202d';
+import { LOOP, BAR_STARTS, FIRST_DOWNBEAT } from './groove.js?v=20261202e';
 
 const TRACKS = [
   { id:'kick',  name:'KICK' },
@@ -93,7 +97,19 @@ const TRACKS = [
   { id:'shak',  name:'SHAKER' },
   { id:'bell',  name:'COWBELL' },
   { id:'sub',   name:'808 SUB' },
+  // hardtekk
+  { id:'tkick', name:'TEKK KICK',  group:'HARDTEKK' },
+  { id:'rumb',  name:'RUMBLE',     group:'HARDTEKK' },
+  { id:'scrch', name:'SCREECH',    group:'HARDTEKK' },
+  { id:'zap',   name:'ZAP',        group:'HARDTEKK' },
+  // funk
+  { id:'clav',  name:'CLAV',       group:'FUNK' },
+  { id:'wah',   name:'WAH GTR',    group:'FUNK' },
+  { id:'horn',  name:'HORNS',      group:'FUNK' },
+  { id:'slap',  name:'SLAP POP',   group:'FUNK' },
 ];
+TRACKS.forEach(t => t.group = t.group || 'DRUMS');
+const HYPER_IDS = ['hat', 'shak', 'rumb', 'zap', 'wah'];      // these double up when HYPER is on
 // patterns: one string of 16 per track: '.' off, 'x' hit, 'X' accent
 const PRESETS = {
   'Locked to bass': {      // the kick plays WITH the bass's own notes (1, the 'a' of 1, the 'a' of 2, the 'e' of 4)
@@ -108,21 +124,34 @@ const PRESETS = {
   'Sparse': {
     kick:'X......x........', clap:'....x.......x...', snare:'................', rim:'................',
     hat:'x...x...x...x...', open:'................', shak:'................', bell:'X...............', sub:'................' },
+  'Hardtekk': { hyper:true,
+    tkick:'X...x...X...x...', rumb:'..x...x...x...x.', clap:'....X.......X...', hat:'..x...x...x...x.', open:'..............x.',
+    scrch:'X......x..x.....', zap:'...........x...x', sub:'' },
+  'Hyper funk': { hyper:true,
+    kick:'X..x...x.....x..', clap:'....X.......X...', rim:'......x...x.....', hat:'x.x.x.x.x.x.x.x.', shak:'.x.x.x.x.x.x.x.x',
+    clav:'..x..x....x..x..', wah:'x.x.xxx.x.x.xxx.', horn:'..............X.', slap:'.......x.......x' },
+  'Tekk × Funk': { hyper:false,
+    tkick:'X...x...X...x...', rumb:'..x...x...x...x.', clap:'....X.......X...', hat:'x.x.x.x.x.x.x.x.', open:'......x.......x.',
+    clav:'..x..x....x..x..', horn:'..............X.', scrch:'X...............', zap:'...............x', slap:'...x.......x....' },
   'Empty': Object.fromEntries(TRACKS.map(t => [t.id, '................'])),
 };
 const DEFAULT = 'Locked to bass';
 
 // ---------------- state (kept in the link) ----------------
-const S = { pat:{}, vol:{}, swing:12, nudge:0, fill:true, bass:true, master:80 };
-function loadPreset(name){ for (const t of TRACKS) S.pat[t.id] = PRESETS[name][t.id].split(''); }
+const S = { pat:{}, vol:{}, swing:12, nudge:0, fill:true, bass:true, master:80, hyper:false };
+function loadPreset(name){
+  const P = PRESETS[name];
+  for (const t of TRACKS) S.pat[t.id] = ((P[t.id] || '') + '................').slice(0, 16).split('');
+  if ('hyper' in P) S.hyper = P.hyper;
+}
 TRACKS.forEach(t => S.vol[t.id] = 80);
-S.vol.shak = 55; S.vol.sub = 70; S.vol.rim = 65;
+S.vol.shak = 55; S.vol.sub = 70; S.vol.rim = 65; S.vol.rumb = 70; S.vol.scrch = 60; S.vol.zap = 55; S.vol.wah = 70; S.vol.slap = 65;
 loadPreset(DEFAULT);
 const enc = c => c === 'X' ? 2 : c === 'x' ? 1 : 0;
 function toHash(){
   const p = TRACKS.map(t => S.pat[t.id].map(enc).join('')).join('-');
   const v = TRACKS.map(t => S.vol[t.id]).join('.');
-  return `#p=${p}&v=${v}&s=${S.swing}&n=${S.nudge}&f=${S.fill?1:0}&b=${S.bass?1:0}&m=${S.master}`;
+  return `#p=${p}&v=${v}&s=${S.swing}&n=${S.nudge}&f=${S.fill?1:0}&b=${S.bass?1:0}&m=${S.master}&h=${S.hyper?1:0}`;
 }
 function fromHash(){
   const q = new URLSearchParams(location.hash.slice(1)); if (!q.get('p')) return;
@@ -130,7 +159,7 @@ function fromHash(){
     q.get('p').split('-').forEach((row, i) => { if (TRACKS[i]) S.pat[TRACKS[i].id] = row.split('').slice(0,16).map(d => d === '2' ? 'X' : d === '1' ? 'x' : '.'); });
     (q.get('v')||'').split('.').forEach((v, i) => { if (TRACKS[i] && v !== '') S.vol[TRACKS[i].id] = Math.max(0, Math.min(100, +v)); });
     if (q.has('s')) S.swing = +q.get('s'); if (q.has('n')) S.nudge = +q.get('n');
-    if (q.has('f')) S.fill = q.get('f') === '1'; if (q.has('b')) S.bass = q.get('b') === '1'; if (q.has('m')) S.master = +q.get('m');
+    if (q.has('f')) S.fill = q.get('f') === '1'; if (q.has('b')) S.bass = q.get('b') === '1'; if (q.has('m')) S.master = +q.get('m'); if (q.has('h')) S.hyper = q.get('h') === '1';
   } catch {}
 }
 fromHash();
@@ -138,13 +167,15 @@ const save = () => history.replaceState(null, '', toHash());
 
 // ---------------- UI ----------------
 const $ = id => document.getElementById(id);
-const grid = $('grid'), cells = {};
+const grid = $('grid'), cells = {}, GROUPS = ['DRUMS', 'HARDTEKK', 'FUNK'];
 function buildGrid(){
   grid.innerHTML = '';
   grid.append(Object.assign(document.createElement('div')));
   for (let s = 0; s < 16; s++){ const n = document.createElement('div'); n.className = 'num'; n.textContent = s % 4 === 0 ? (s/4 + 1) : '·'; grid.append(n); }
   { const tail = document.createElement('div'); tail.className = 'tail'; grid.append(tail); }
-  for (const t of TRACKS){
+  let lastGroup = null;
+  for (const t of [...TRACKS].sort((a, b) => GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group))){
+    if (t.group !== lastGroup){ lastGroup = t.group; const h = document.createElement('div'); h.className = 'grp g-' + t.group.toLowerCase(); h.textContent = t.group; grid.append(h); }
     const l = document.createElement('div'); l.className = 'lab'; l.textContent = t.name; grid.append(l);
     cells[t.id] = [];
     for (let s = 0; s < 16; s++){
@@ -165,12 +196,12 @@ function paint(){
 }
 function markPreset(){
   for (const b of $('presets').children){
-    const p = PRESETS[b.dataset.p]; b.classList.toggle('sel', TRACKS.every(t => p[t.id] === S.pat[t.id].join('')));
+    const p = PRESETS[b.dataset.p]; b.classList.toggle('sel', TRACKS.every(t => ((p[t.id] || '') + '................').slice(0,16) === S.pat[t.id].join('')));
   }
 }
 for (const name of Object.keys(PRESETS)){
   const b = document.createElement('button'); b.textContent = name; b.dataset.p = name;
-  b.onclick = () => { loadPreset(name); paint(); save(); markPreset(); };
+  b.onclick = () => { loadPreset(name); paint(); save(); markPreset(); syncHyper(); };
   $('presets').append(b);
 }
 buildGrid(); paint(); markPreset();
@@ -178,6 +209,7 @@ const bindRange = (id, key, fmt) => { const r = $(id), o = $(id+'O'); r.value = 
   r.oninput = () => { S[key] = +r.value; o.textContent = fmt(S[key]); save(); if (key === 'master' && out) out.gain.setTargetAtTime(S.master/100, ac.currentTime, 0.03); }; };
 bindRange('swing', 'swing', v => v + '%'); bindRange('nudge', 'nudge', v => (v > 0 ? '+' : '') + v + ' ms'); bindRange('vol', 'master', v => v);
 $('fill').checked = S.fill; $('fill').onchange = () => { S.fill = $('fill').checked; save(); };
+const syncHyper = () => $('hyper').checked = S.hyper; syncHyper(); $('hyper').onchange = () => { S.hyper = $('hyper').checked; save(); };
 const bassLabel = () => $('bassBtn').textContent = 'BASS: ' + (S.bass ? 'ON' : 'OFF');
 bassLabel(); $('bassBtn').onclick = () => { S.bass = !S.bass; bassLabel(); save(); if (bassG) bassG.gain.setTargetAtTime(S.bass ? 0.85 : 0, ac.currentTime, 0.03); };
 $('copy').onclick = async () => { save(); try { await navigator.clipboard.writeText(location.href); $('copy').textContent = 'COPIED ✓'; } catch { prompt('Copy this link:', location.href); } setTimeout(() => $('copy').textContent = 'COPY LINK', 1500); };
@@ -189,10 +221,15 @@ const queue = [];       // [time, bar, step] for the playhead
 
 function shaper(amt){ const ws = ac.createWaveShaper(), c = new Float32Array(2048);
   for (let i = 0; i < 2048; i++){ const x = i/1024 - 1; c[i] = Math.tanh(x*amt)/Math.tanh(amt); } ws.curve = c; ws.oversample = '2x'; return ws; }
-function setupAudio(){
-  ac = new (window.AudioContext || window.webkitAudioContext)();
-  const lim = ac.createDynamicsCompressor(); lim.threshold.value = -6; lim.ratio.value = 12; lim.attack.value = 0.003; lim.release.value = 0.15;
-  out = ac.createGain(); out.gain.value = S.master/100; out.connect(lim).connect(ac.destination);
+function setupAudio(ctx){
+  ac = ctx;
+  const lim = ac.createDynamicsCompressor(); lim.threshold.value = -8; lim.ratio.value = 14; lim.attack.value = 0.001; lim.release.value = 0.15;
+  // final stage: limiter, then a soft clipper so the sharpest hits can never crackle
+  const clip = ac.createWaveShaper(), cc = new Float32Array(4096);
+  for (let i = 0; i < 4096; i++){ const x = (i/2048 - 1)*1.5; cc[i] = Math.tanh(x)*0.95; }
+  clip.curve = cc; clip.oversample = '4x';
+  const trim = ac.createGain(); trim.gain.value = 0.75;
+  out = ac.createGain(); out.gain.value = S.master/100; out.connect(trim).connect(lim).connect(clip).connect(ac.destination);
   // drum bus: a little grit, then glue
   drums = ac.createGain(); drums.gain.value = 0.75;
   const grit = shaper(1.6), glue = ac.createDynamicsCompressor();
@@ -207,6 +244,11 @@ function setupAudio(){
   NOISE = ac.createBuffer(1, ac.sampleRate*1.5, ac.sampleRate); const nd = NOISE.getChannelData(0); for (let i = 0; i < nd.length; i++) nd[i] = Math.random()*2-1;
 }
 const tv = id => S.vol[id]/100;
+// chords for the funk parts, one per bar — every bass note sits inside them
+const CHORD = [[57,60,64,67], [57,60,64,67], [53,57,60,64], [57,62,64,67], [57,60,64,67], [53,57,60,64]];
+let PULSE = null;
+const pulseWave = () => PULSE || (PULSE = (() => { const n = 64, re = new Float32Array(n), im = new Float32Array(n);
+  for (let k = 1; k < n; k++) im[k] = (2/(k*Math.PI))*Math.sin(k*Math.PI*0.28); return ac.createPeriodicWave(re, im); })());
 const pan = (p, dest) => { const s = ac.createStereoPanner(); s.pan.value = p; s.connect(dest); return s; };
 const send = (node, a) => { const g = ac.createGain(); g.gain.value = a; node.connect(g).connect(verbIn); };
 const noise = (t, d) => { const s = ac.createBufferSource(); s.buffer = NOISE; s.loop = true; s.start(t, Math.random()*1.2); s.stop(t + d + 0.05); return s; };
@@ -269,6 +311,86 @@ const INST = {
       o.connect(g).connect(bp); o.start(t); o.stop(t + 0.34);
     }
   },
+  // ===== HARDTEKK =====
+  tkick(t, v){        // hard, distorted tekk kick: fast pitch dive, square-ish body, a 'tok' on top
+    const o = ac.createOscillator(), g = ac.createGain(), drive = shaper(9), lp = ac.createBiquadFilter();
+    o.frequency.setValueAtTime(420, t); o.frequency.exponentialRampToValueAtTime(70, t + 0.03); o.frequency.exponentialRampToValueAtTime(48, t + 0.16);
+    lp.type = 'lowpass'; lp.frequency.value = 2600;
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.75*v, t + 0.002); g.gain.setValueAtTime(0.75*v, t + 0.12); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.24);
+    o.connect(drive).connect(lp).connect(g).connect(out); o.start(t); o.stop(t + 0.3);
+    const tk = ac.createOscillator(), tg = ac.createGain(), bp = ac.createBiquadFilter(); tk.type = 'square';
+    tk.frequency.setValueAtTime(1300, t); tk.frequency.exponentialRampToValueAtTime(500, t + 0.02);
+    bp.type = 'bandpass'; bp.frequency.value = 1400; bp.Q.value = 2;
+    env(tg, t, 0.0005, 0.35*v, 0.025); tk.connect(bp).connect(tg).connect(out); tk.start(t); tk.stop(t + 0.05);
+    duck(t, v);
+  },
+  rumb(t, v){         // off-beat rumble: a dirty low thump smeared through a dark room
+    const o = ac.createOscillator(), g = ac.createGain(), drive = shaper(5), lp = ac.createBiquadFilter();
+    o.frequency.setValueAtTime(90, t); o.frequency.exponentialRampToValueAtTime(43.65, t + 0.05);
+    lp.type = 'lowpass'; lp.frequency.setValueAtTime(700, t); lp.frequency.exponentialRampToValueAtTime(160, t + 0.12);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.45*v, t + 0.004); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.15);
+    o.connect(drive).connect(lp).connect(g).connect(out); o.start(t); o.stop(t + 0.2);
+  },
+  scrch(t, v, step){  // hoover-style screech: detuned saws an octave apart, scooping up then dropping off
+    const notes = [77, 77, 72, 76], m = notes[Math.floor(step/4) % 4], f = 440*Math.pow(2, (m-69)/12);
+    const bus = ac.createGain(); bus.gain.value = 0.07*v; bus.connect(pan(0, out)); send(bus, 0.35);
+    const hp = ac.createBiquadFilter(), bp = ac.createBiquadFilter(), drive = shaper(3);
+    hp.type = 'highpass'; hp.frequency.value = 500; bp.type = 'peaking'; bp.frequency.value = 2400; bp.gain.value = 8; bp.Q.value = 1.2;
+    hp.connect(bp).connect(drive).connect(bus);
+    for (const [mul, det, sp] of [[1, -22, -0.5], [1, 21, 0.5], [0.5, 0, 0], [2, 9, 0.2]]){
+      const o = ac.createOscillator(), g = ac.createGain(); o.type = 'sawtooth'; o.detune.value = det;
+      o.frequency.setValueAtTime(f*mul*0.5, t); o.frequency.exponentialRampToValueAtTime(f*mul, t + 0.035);
+      o.frequency.setValueAtTime(f*mul, t + 0.2); o.frequency.exponentialRampToValueAtTime(f*mul*0.6, t + 0.38);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.5, t + 0.01); g.gain.setValueAtTime(0.5, t + 0.22); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.4);
+      o.connect(g).connect(hp); o.start(t); o.stop(t + 0.42);
+    }
+  },
+  zap(t, v, step){    // laser zap
+    const o = ac.createOscillator(), g = ac.createGain(); o.type = 'square';
+    o.frequency.setValueAtTime(3200, t); o.frequency.exponentialRampToValueAtTime(140, t + 0.09);
+    env(g, t, 0.001, 0.12*v, 0.09); o.connect(g).connect(pan(step % 2 ? 0.6 : -0.6, out)); o.start(t); o.stop(t + 0.12); send(g, 0.2);
+  },
+  // ===== FUNK =====
+  clav(t, v, step, bar){   // clavinet stab: bright pulse waves through an envelope filter
+    const notes = CHORD[bar || 0], bus = ac.createGain(); bus.gain.value = 0.2*v; bus.connect(pan(-0.35, out)); send(bus, 0.15);
+    const f = ac.createBiquadFilter(); f.type = 'lowpass'; f.Q.value = 7; f.frequency.setValueAtTime(5200, t); f.frequency.exponentialRampToValueAtTime(1000, t + 0.12); f.connect(bus);
+    for (const m of notes) for (const det of [-6, 5]){
+      const o = ac.createOscillator(), g = ac.createGain(); o.setPeriodicWave(pulseWave()); o.frequency.value = 440*Math.pow(2, (m-69)/12); o.detune.value = det;
+      env(g, t, 0.002, 0.5, 0.17); o.connect(g).connect(f); o.start(t); o.stop(t + 0.3);
+    }
+  },
+  wah(t, v, step, bar){    // wah guitar: off-beats are muted chicken-scratch, the rest are chord chops with the wah opening
+    const bus = ac.createGain(); bus.connect(pan(0.45, out)); send(bus, 0.1);
+    const w = ac.createBiquadFilter(); w.type = 'bandpass'; w.connect(bus);
+    if (step % 2){
+      bus.gain.value = 0.12*v; w.Q.value = 8; w.frequency.setValueAtTime(1600, t); w.frequency.exponentialRampToValueAtTime(2400, t + 0.04);
+      const n = noise(t, 0.03), g = ac.createGain(); env(g, t, 0.001, 1, 0.02); n.connect(g).connect(w); return;
+    }
+    bus.gain.value = 0.17*v; w.Q.value = 5.5; w.frequency.setValueAtTime(600, t); w.frequency.exponentialRampToValueAtTime(2700, t + 0.08);
+    CHORD[bar || 0].forEach((m, i) => {
+      const o = ac.createOscillator(), g = ac.createGain(), st = t + i*0.006; o.type = 'sawtooth'; o.frequency.value = 440*Math.pow(2, (m+12-69)/12);
+      env(g, st, 0.002, 0.6, 0.09); o.connect(g).connect(w); o.start(st); o.stop(st + 0.15);
+    });
+  },
+  horn(t, v, step, bar){   // brass hit with a fall-off
+    const bus = ac.createGain(); bus.gain.value = 0.08*v; bus.connect(pan(0.05, out)); send(bus, 0.3);
+    const f = ac.createBiquadFilter(); f.type = 'lowpass'; f.Q.value = 1.4;
+    f.frequency.setValueAtTime(500, t); f.frequency.exponentialRampToValueAtTime(4000, t + 0.04); f.frequency.exponentialRampToValueAtTime(1300, t + 0.22); f.connect(bus);
+    for (const m of CHORD[bar || 0]) for (const det of [-9, 0, 8]){
+      const o = ac.createOscillator(), g = ac.createGain(), fr = 440*Math.pow(2, (m+12-69)/12); o.type = 'sawtooth'; o.detune.value = det;
+      o.frequency.setValueAtTime(fr, t); o.frequency.setValueAtTime(fr, t + 0.18); o.frequency.exponentialRampToValueAtTime(fr*0.93, t + 0.34);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.5, t + 0.012); g.gain.setValueAtTime(0.5, t + 0.17); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.36);
+      o.connect(g).connect(f); o.start(t); o.stop(t + 0.4);
+    }
+  },
+  slap(t, v, step){        // slap-bass pop: a high octave F/C that snaps
+    const m = step % 8 < 4 ? 53 : 60, fr = 440*Math.pow(2, (m-69)/12);
+    const o = ac.createOscillator(), g = ac.createGain(), lp = ac.createBiquadFilter(); o.type = 'sawtooth'; o.frequency.value = fr;
+    lp.type = 'lowpass'; lp.Q.value = 6; lp.frequency.setValueAtTime(3500, t); lp.frequency.exponentialRampToValueAtTime(400, t + 0.15);
+    env(g, t, 0.001, 0.3*v, 0.18); o.connect(lp).connect(g).connect(pan(-0.1, out)); o.start(t); o.stop(t + 0.25);
+    const n = noise(t, 0.01), ng = ac.createGain(), hp = ac.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 2500;
+    env(ng, t, 0.0005, 0.25*v, 0.008); n.connect(hp).connect(ng).connect(out);
+  },
   sub(t, v){          // 808 sub on F with a little glide
     const o = ac.createOscillator(), g = ac.createGain(), lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 180;
     o.frequency.setValueAtTime(58, t); o.frequency.exponentialRampToValueAtTime(43.65, t + 0.08);
@@ -279,11 +401,51 @@ const INST = {
 // the bass ducks a little under each kick so the two pump together
 let duckNode = null;
 function duck(t, v){ if (!duckNode) return; duckNode.gain.setValueAtTime(1, t); duckNode.gain.linearRampToValueAtTime(1 - 0.28*v, t + 0.008); duckNode.gain.setTargetAtTime(1, t + 0.02, 0.06); }
-function preview(id, acc){ if (!ac) return; const t = ac.currentTime + 0.01; INST[id](t, (acc ? 1 : 0.75)*tv(id), 0); }
+function preview(id, acc){ if (!ac) return; const t = ac.currentTime + 0.01; INST[id](t, (acc ? 1 : 0.75)*tv(id), 2, 0); }
 
 // ---------------- bass loop ----------------
+// ---------------- export: render one full loop (bass + beat) offline and save it ----------------
+let rendering = false;
+async function renderLoop(){
+  rendering = true;
+  const live = { ac, out, drums, bassG, verbIn, NOISE, duckNode, playing };
+  const sr = 48000;
+  let bb = bassBuf, dOff = downOff;
+  const off = new OfflineAudioContext(2, Math.ceil((LOOP + 1.4)*sr), sr);
+  if (!bb){ ac = off; await loadBass(); bb = bassBuf; dOff = downOff; }
+  try {
+    setupAudio(off); bassBuf = bb; downOff = dOff;
+    if (S.bass) playBassPass(0);
+    for (let bar = 0; bar < 6; bar++) scheduleBar(dOff, bar);
+    queue.length = 0;
+    return await off.startRendering();
+  } finally {
+    ({ ac, out, drums, bassG, verbIn, NOISE, duckNode } = live);
+    if (!live.ac) ac = null;
+    rendering = false;
+  }
+}
+function wavBlob(buf){
+  const n = buf.length, ch = 2, data = new DataView(new ArrayBuffer(44 + n*ch*2));
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) data.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, 'RIFF'); data.setUint32(4, 36 + n*ch*2, true); w(8, 'WAVE'); w(12, 'fmt '); data.setUint32(16, 16, true); data.setUint16(20, 1, true);
+  data.setUint16(22, ch, true); data.setUint32(24, buf.sampleRate, true); data.setUint32(28, buf.sampleRate*ch*2, true); data.setUint16(32, ch*2, true); data.setUint16(34, 16, true);
+  w(36, 'data'); data.setUint32(40, n*ch*2, true);
+  const L = buf.getChannelData(0), R = buf.getChannelData(1); let o = 44;
+  for (let i = 0; i < n; i++){ for (const c of [L, R]){ data.setInt16(o, Math.max(-1, Math.min(1, c[i]))*32767, true); o += 2; } }
+  return new Blob([data], { type: 'audio/wav' });
+}
+$('wav').onclick = async () => {
+  $('wav').textContent = 'RENDERING…';
+  try { const buf = await renderLoop(); const a = document.createElement('a'); a.href = URL.createObjectURL(wavBlob(buf)); a.download = 'beat-lab-loop.wav'; a.click(); }
+  catch (e) { alert('Could not render: ' + e.message); }
+  $('wav').textContent = 'DOWNLOAD WAV';
+};
+window.__renderLoop = async () => { const b = await renderLoop(); return [b.getChannelData(0), b.getChannelData(1), b.sampleRate]; };
+window.__preset = name => { loadPreset(name); paint(); markPreset(); syncHyper(); };
+
 async function loadBass(){
-  const buf = await ac.decodeAudioData(await (await fetch('sounds/bass-loop.m4a?v=20261202d')).arrayBuffer());
+  const buf = await ac.decodeAudioData(await (await fetch('sounds/bass-loop.m4a?v=20261202e')).arrayBuffer());
   const d = buf.getChannelData(0), sr = buf.sampleRate, win = Math.round(sr*0.02);
   const rms = i => { let t = 0; for (let k = i; k < i + win && k < d.length; k++) t += d[k]*d[k]; return Math.sqrt(t/win); };
   let onset = 0; while (onset < d.length*0.3 && rms(onset) < 0.08) onset += win/2;
@@ -311,6 +473,7 @@ function stepTimes(down){
 // schedule one bar at a time, just ahead of the playhead, so pattern edits are heard almost at once
 let barCursor = 0, passCursor = 0, bassCursor = 0;
 function pump(){
+  if (rendering) return;            // the live clock is borrowed while a WAV renders
   // the bass is started on its own, a little early, so it is never late
   while (nextPassTime(bassCursor) < ac.currentTime + 0.6){ if (S.bass) playBassPass(Math.max(nextPassTime(bassCursor), ac.currentTime)); bassCursor++; }
   while (true){
@@ -323,13 +486,15 @@ function pump(){
 }
 function nextPassTime(k){ return passStart + k*LOOP; }
 function scheduleBar(down, bar){
-  for (const [t, b, s] of stepTimes(down)){
+  for (const [t, b, s, six] of stepTimes(down)){
     if (b !== bar) continue;
     queue.push([t, b, s]);
     if (S.fill && bar === 5 && s >= 8) continue;
     for (const tr of TRACKS){
       const c = S.pat[tr.id][s]; if (c === '.') continue;
-      INST[tr.id](Math.max(t, ac.currentTime), (c === 'X' ? 1 : 0.72)*tv(tr.id)*(0.95 + Math.random()*0.1), s);
+      const v = (c === 'X' ? 1 : 0.72)*tv(tr.id)*(0.95 + Math.random()*0.1);
+      INST[tr.id](Math.max(t, ac.currentTime), v, s, bar);
+      if (S.hyper && HYPER_IDS.includes(tr.id)) INST[tr.id](Math.max(t, ac.currentTime) + six/2, v*0.7, s, bar);   // the in-between 32nd
     }
   }
   if (S.fill && bar === 5){
@@ -348,7 +513,7 @@ function scheduleBar(down, bar){
   }
 }
 async function start(){
-  if (!ac){ setupAudio(); $('status').textContent = 'loading the bass…'; await loadBass(); }
+  if (!ac || ac instanceof OfflineAudioContext){ setupAudio(new (window.AudioContext || window.webkitAudioContext)()); $('status').textContent = 'loading the bass…'; await loadBass(); }
   if (ac.state === 'suspended') await ac.resume();
   out.gain.cancelScheduledValues(ac.currentTime); out.gain.setValueAtTime(S.master/100, ac.currentTime);
   passStart = ac.currentTime + 0.12; barCursor = 0; passCursor = 0; bassCursor = 0; queue.length = 0;

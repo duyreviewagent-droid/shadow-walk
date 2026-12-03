@@ -19,18 +19,19 @@ const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
 const hum = a => (rnd() - 0.5) * 2 * a;
 
 // per bar, 16 sixteenths
-const HATS = [
-  'x.x.x.x.x.x.x.x.',
-  'x.x.x.x.x.x.x.rr',        // r = roll (three quick hits squeezed into the sixteenth)
-  'x.x.x.x.x.x.x.x.',
-  'x.x.x.x.x.x.rrrr',
-  'x.x.x.x.x.x.x.x.',
-  'x.x.x.x.x.xrx.rr',
+const HATS = [               // 8ths, with room left around the claps; 'r' = a quick roll
+  'x...x.x.x...x.x.',
+  'x...x.x.x...x...',
+  'x...x.x.x...x.x.',
+  'x...x.x.x...x.rr',
+  'x...x.x.x...x.x.',
+  'x...x.x.........',          // bar 6: drops out for the catch-up
 ];
-const OPEN = ['..............o.', '................', '..............o.', '................', '..............o.', '................'];
-const BELL_A = [[0,'F5'],[3,'F5'],[7,'C5'],[10,'A4'],[12,'C5'],[14,'E5']];        // hits with the bass on 1, the 'a' of 1, the 'a' of 2
-const BELL_B = [[0,'F5'],[3,'F5'],[7,'C5'],[10,'A4'],[13,'G4'],[14,'A4']];
-const BELL_C = [[0,'A5'],[2,'G5'],[3,'F5'],[7,'E5'],[10,'C5'],[11,'E5'],[13,'F5'],[14,'C5']];
+const OPEN = ['......o.........', '..............o.', '......o.........', '................', '......o.........', '................'];
+// cowbell: fewer notes, on the bass's own pushes (1, the 'a' of 1, the 'a' of 2), answered by a stereo echo
+const BELL_A = [[0,'F5'],[3,'F5'],[7,'C5'],[12,'A4']];
+const BELL_B = [[0,'F5'],[3,'F5'],[7,'C5'],[13,'E5']];
+const BELL_C = [[0,'A5'],[3,'F5'],[7,'E5']];
 const BELLS = [BELL_A, BELL_B, BELL_A, BELL_B, BELL_A, BELL_C];
 
 function noiseBuf(ctx, secs){ const b = ctx.createBuffer(1, Math.ceil(SR*secs), SR), d = b.getChannelData(0); for (let i=0;i<d.length;i++) d[i] = rnd()*2-1; return b; }
@@ -65,9 +66,18 @@ export async function renderGroove(){
   const noise = (t, d) => { const s = ctx.createBufferSource(); s.buffer = NOISE; s.loop = true; s.start(t, rnd()*1.2); s.stop(t+d+0.05); return s; };
   const env = (g, t, a, pk, d) => { g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(pk, t+a); g.gain.exponentialRampToValueAtTime(0.0001, t+a+d); };
 
+  // ping-pong echo for the cowbell: left, then right, each repeat darker and quieter
+  const echoIn = ctx.createGain(); echoIn.gain.value = 0.5;
+  const dl = ctx.createDelay(2), dr = ctx.createDelay(2), fb = ctx.createGain(), dark = ctx.createBiquadFilter();
+  dark.type = 'lowpass'; dark.frequency.value = 3200; fb.gain.value = 0.38;
+  const echoTime = (BAR_STARTS[1]/16)*3;                            // a dotted eighth
+  dl.delayTime.value = echoTime; dr.delayTime.value = echoTime;
+  echoIn.connect(dl); dl.connect(pan(-0.8, master)); dl.connect(dr); dr.connect(pan(0.8, master)); dr.connect(dark).connect(fb).connect(dl);
+
   const kicks = [], beats = [];
   // 808 kick: fast pitch drop into a long boomy tail tuned to F, pushed into distortion
   function kick(t, v){
+    t = Math.max(0, t);
     const o = ctx.createOscillator(), g = ctx.createGain(), drive = shaper(ctx, 3.2);
     o.frequency.setValueAtTime(190, t); o.frequency.exponentialRampToValueAtTime(58, t+0.045); o.frequency.exponentialRampToValueAtTime(43.65, t+0.25);
     g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.95*v, t+0.003); g.gain.setTargetAtTime(0.0001, t+0.04, 0.085);
@@ -77,27 +87,45 @@ export async function renderGroove(){
   }
   // hard clap: layered bursts + a snappy snare body, with a short room
   function clap(t, v){
-    const p = pan(0, drums);
+    clapLayer(t, v, -0.6, 1450); clapLayer(t + 0.011, v*0.9, 0.6, 1650);    // spread wide: two hands, two sides
+  }
+  function clapLayer(t, v, side, fc){
+    t = Math.max(0, t);
+    const p = pan(side, drums);
     const n = noise(t, 0.4), bp = ctx.createBiquadFilter(), hp = ctx.createBiquadFilter(), g = ctx.createGain();
-    bp.type = 'bandpass'; bp.frequency.value = 1500; bp.Q.value = 0.9; hp.type = 'highpass'; hp.frequency.value = 700;
+    bp.type = 'bandpass'; bp.frequency.value = fc; bp.Q.value = 0.9; hp.type = 'highpass'; hp.frequency.value = 700;
     g.gain.setValueAtTime(0.0001, t);
     for (const k of [0, 0.009, 0.018, 0.027]){ g.gain.setValueAtTime(0.9*v, t+k); g.gain.exponentialRampToValueAtTime(0.15*v, t+k+0.008); }
     g.gain.setValueAtTime(0.75*v, t+0.034); g.gain.exponentialRampToValueAtTime(0.0001, t+0.24);
     n.connect(bp).connect(hp).connect(g).connect(p); send(g, 0.4);
     const o = ctx.createOscillator(), og = ctx.createGain(); o.type = 'triangle';
     o.frequency.setValueAtTime(230, t); o.frequency.exponentialRampToValueAtTime(170, t+0.05);
-    env(og, t, 0.001, 0.35*v, 0.07); o.connect(og).connect(p); o.start(t); o.stop(t+0.12);
+    env(og, t, 0.001, 0.25*v, 0.07); o.connect(og).connect(p); o.start(t); o.stop(t+0.12);
   }
+  let hatSide = 1;
   function hat(t, v, open){
-    const p = pan(0.25, drums);
+    t = Math.max(0, t);
+    hatSide = -hatSide;
+    const p = pan(open ? 0 : 0.75*hatSide, drums);                  // bounces left / right
     const n = noise(t, open ? 0.4 : 0.06), hp = ctx.createBiquadFilter(), pk = ctx.createBiquadFilter(), g = ctx.createGain();
     hp.type = 'highpass'; hp.frequency.value = 8000; pk.type = 'peaking'; pk.frequency.value = 11000; pk.gain.value = 6;
     env(g, t, 0.0006, (open ? 0.22 : 0.2)*v, open ? 0.28 : 0.03);
     n.connect(hp).connect(pk).connect(g).connect(p);
   }
+  // riser: filtered noise sweeping up into the downbeat, spread wide
+  function riser(t0, t1){
+    for (const side of [-0.7, 0.7]){
+      const n = noise(t0, t1 - t0 + 0.05), bp = ctx.createBiquadFilter(), g = ctx.createGain(), p = pan(side, master);
+      bp.type = 'bandpass'; bp.Q.value = 2.2; bp.frequency.setValueAtTime(400 + (side > 0 ? 60 : 0), t0); bp.frequency.exponentialRampToValueAtTime(7000, t1);
+      g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(0.09, t1 - 0.02); g.gain.linearRampToValueAtTime(0.0001, t1);
+      n.connect(bp).connect(g).connect(p); send(g, 0.3);
+    }
+  }
   // pitched 808-style cowbell: two square waves a fifth-and-a-bit apart through a bandpass, sharp attack
   function bell(t, m, v){
-    const f = midi(m), p = pan(-0.12, master), bus = ctx.createGain(); bus.gain.value = 0.16*v; bus.connect(p); send(bus, 0.28);
+    t = Math.max(0, t);
+    const f = midi(m), p = pan(-0.1, master), bus = ctx.createGain(); bus.gain.value = 0.17*v; bus.connect(p); send(bus, 0.22);
+    bus.connect(echoIn);
     const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = f*2.1; bp.Q.value = 1.4;
     const bite = shaper(ctx, 1.8); bp.connect(bite).connect(bus);
     for (const [mul, amp] of [[1, 0.6], [1.481, 0.45]]){
@@ -113,11 +141,25 @@ export async function renderGroove(){
       const b0 = rep*L + BAR_STARTS[bar], b1 = rep*L + (bar < 5 ? BAR_STARTS[bar+1] : L);
       const six = (b1 - b0)/16;                  // this bar's own sixteenth (bars breathe a little)
       const at = s => b0 + s*six;
+      const fillBar = bar === 5;
       for (let beat = 0; beat < 4; beat++){
         const t = at(beat*4);
+        if (rep === 1) beats.push(t - L);
+        if (fillBar && beat >= 2) continue;    // the beat drops out here, then catches up (below)
         kick(t, beat === 0 ? 1 : 0.9);           // four on every bar
-        if (rep === 1){ kicks.push(t - L); beats.push(t - L); }
+        if (rep === 1) kicks.push(t - L);
         if (beat === 1 || beat === 3) clap(t + 0.003, beat === 3 ? 1 : 0.92);
+      }
+      if (fillBar){
+        // CATCH-UP: a beat of near silence, then hits that come faster and faster and slam into bar 1
+        const steps = [10, 12, 13, 14, 14.5, 15, 15.33, 15.67];
+        steps.forEach((st, i) => {
+          const t = at(st), v = 0.55 + 0.45*i/(steps.length-1);
+          kick(t, v*0.85); if (rep === 1) kicks.push(t - L);
+          if (i >= 2) clap(t + 0.002, v*0.75);
+          hat(t, v*0.7, false);
+        });
+        riser(at(8), at(16));
       }
       for (let s = 0; s < 16; s++){
         const h = HATS[bar][s];
